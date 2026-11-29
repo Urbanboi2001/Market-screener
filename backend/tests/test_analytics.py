@@ -1,0 +1,149 @@
+from datetime import date, timedelta
+import numpy as np
+import pandas as pd
+import pytest
+
+from app.analytics.breadth import compute_universe_breadth
+from app.analytics.indicators import compute_daily_metrics
+
+
+def _build_synthetic_fixture(n_days: int = 300):
+    dates = []
+    cur = date(2025, 1, 1)
+    while len(dates) < n_days:
+        if cur.weekday() < 5:
+            dates.append(cur)
+        cur += timedelta(days=1)
+
+    t = np.arange(n_days, dtype=float)
+
+    # Benchmark rises steadily 10% over period
+    bench_close = 20000.0 * (1.0 + 0.0004 * t)
+    bench_df = pd.DataFrame(
+        {
+            "index_code": "NIFTY500",
+            "trade_date": dates,
+            "open": bench_close,
+            "high": bench_close * 1.005,
+            "low": bench_close * 0.995,
+            "close": bench_close,
+        }
+    )
+
+    # Stock A: strong leader (+0.3% daily) with 2x volume spike + 5% jump on final day
+    close_a = 100.0 * np.exp(0.003 * t)
+    vol_a = np.full(n_days, 1_000_000.0)
+    close_a[-1] = close_a[-2] * 1.055  # +5.5% jump on last day
+    vol_a[-1] = 3_000_000.0  # 3x average volume
+
+    # Stock B: flat / mild uptrend (~benchmark)
+    close_b = 500.0 * (1.0 + 0.0004 * t)
+    vol_b = np.full(n_days, 200_000.0)
+
+    # Stock C: weak downtrend (-0.2% daily)
+    close_c = 200.0 * np.exp(-0.002 * t)
+    vol_c = np.full(n_days, 500_000.0)
+
+    # Stock D: strong RS leader that slips below 50 EMA on final day
+    close_d = 100.0 * np.exp(0.0032 * t)
+    close_d[-25:] = close_d[-26] * np.linspace(1.0, 0.99, 25)  # hover near EMA50
+    # Ensure penultimate day is above EMA50 and last day drops sharply below EMA50
+    close_d[-2] = close_d[-26] * 1.03
+    close_d[-1] = close_d[-26] * 0.90
+    vol_d = np.full(n_days, 400_000.0)
+
+    def _make_df(sym, c, v):
+        return pd.DataFrame(
+            {
+                "symbol": sym,
+                "trade_date": dates,
+                "open": c * 0.995,
+                "high": c * 1.005,
+                "low": c * 0.99,
+                "close": c,
+                "volume": v,
+                "turnover_cr": (c * v) / 1e7,
+            }
+        )
+
+    prices_df = pd.concat(
+        [
+            _make_df("LEADER", close_a, vol_a),
+            _make_df("BENCHM", close_b, vol_b),
+            _make_df("LAGGARD", close_c, vol_c),
+            _make_df("SLIPPER", close_d, vol_d),
+        ],
+        ignore_index=True,
+    )
+
+    stocks_df = pd.DataFrame(
+        {
+            "symbol": ["LEADER", "BENCHM", "LAGGARD", "SLIPPER"],
+            "shares_outstanding": [1e8, 5e7, 2e8, 1e8],  # 10 Cr, 5 Cr, 20 Cr, 10 Cr shares
+            "market_cap_cr": [np.nan, np.nan, np.nan, np.nan],
+        }
+    )
+
+    return prices_df, bench_df, stocks_df, dates[-1]
+
+
+def test_rs_mansfield_dma200_turnover_and_mcap():
+    prices_df, bench_df, stocks_df, latest_date = _build_synthetic_fixture(300)
+    metrics = compute_daily_metrics(prices_df, bench_df, stocks_df)
+    latest = metrics[metrics["trade_date"] == latest_date].set_index("symbol")
+
+    # 1. IBD RS Rating ordering (1-99)
+    assert latest.loc["LEADER", "rs_rating"] == 99
+    assert latest.loc["LAGGARD", "rs_rating"] == 1
+    assert latest.loc["LEADER", "rs_rating"] > latest.loc["BENCHM", "rs_rating"] > latest.loc["LAGGARD", "rs_rating"]
+
+    # 2. Mansfield RS sign vs Nifty 500
+    assert latest.loc["LEADER", "mansfield_rs"] > 0
+    assert latest.loc["LAGGARD", "mansfield_rs"] < 0
+    assert abs(latest.loc["BENCHM", "mansfield_rs"]) < 1.0
+
+    # 3. DMA 200 & position
+    assert latest.loc["LEADER", "close"] > latest.loc["LEADER", "dma_200"]
+    assert latest.loc["LEADER", "dist_dma_200_pct"] > 0
+    assert bool(latest.loc["LEADER", "dma_200_rising"]) is True
+
+    assert latest.loc["LAGGARD", "close"] < latest.loc["LAGGARD", "dma_200"]
+    assert latest.loc["LAGGARD", "dist_dma_200_pct"] < 0
+    assert bool(latest.loc["LAGGARD", "dma_200_rising"]) is False
+
+    # 4. 20D Avg Turnover (₹ Cr) and Dynamic Market Cap (₹ Cr)
+    assert latest.loc["LEADER", "avg_turnover_20_cr"] > 0
+    expected_mcap = (latest.loc["LEADER", "close"] * 1e8) / 1e7
+    assert pytest.approx(latest.loc["LEADER", "market_cap_cr"], rel=1e-4) == expected_mcap
+
+    # 5. Today's Action flags
+    assert bool(latest.loc["LEADER", "is_up_4pct_vol"]) is True
+    assert bool(latest.loc["LEADER", "is_breakout"]) is True
+    assert bool(latest.loc["LEADER", "is_new_high_1y"]) is True
+    assert bool(latest.loc["LAGGARD", "is_new_low_1y"]) is True
+
+
+def test_market_breadth_internals():
+    prices_df, bench_df, stocks_df, latest_date = _build_synthetic_fixture(300)
+    metrics = compute_daily_metrics(prices_df, bench_df, stocks_df)
+    breadth = compute_universe_breadth(
+        metrics,
+        index_code="NIFTY500",
+        symbols=["LEADER", "BENCHM", "LAGGARD", "SLIPPER"],
+    )
+
+    latest = breadth[breadth["trade_date"] == latest_date].iloc[0]
+
+    # LEADER, BENCHM, SLIPPER are above 200 DMA (3 of 4 = 75%)
+    assert pytest.approx(latest["pct_above_200d"], abs=0.1) == 75.0
+    # LEADER & BENCHM rose; LAGGARD & SLIPPER fell on last day
+    assert latest["advances"] == 2
+    assert latest["declines"] == 2
+    assert latest["nh_1y"] >= 2  # LEADER and BENCHM hit 1Y high
+    assert latest["nl_1y"] == 1  # LAGGARD hit 1Y low
+    assert latest["net_hl_1y"] == latest["nh_1y"] - latest["nl_1y"]
+    assert pd.notna(latest["net_hl_sma9_1y"])
+    assert pd.notna(latest["ad_ratio_20d"])
+    assert pd.notna(latest["ad_ratio_40d"])
+    assert latest["total_turnover_cr"] > 0
+

@@ -1,0 +1,805 @@
+"use client";
+
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Download,
+  ExternalLink,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+} from "lucide-react";
+import { api } from "@/lib/api";
+import {
+  formatCrores,
+  formatFullDate,
+  formatInr,
+  formatPct,
+  getRsBadgeClass,
+} from "@/lib/format";
+import type { ScreenerResponse, ScreenerStock } from "@/lib/types";
+import { useStockDrawer } from "@/components/stock/StockDrawerContext";
+
+interface ScreenerFilters {
+  universe: string;
+  search: string;
+  industry: string;
+  rs_min: string;
+  rs_max: string;
+  mrs_min: string;
+  mrs_max: string;
+  mcap_min: string;
+  mcap_max: string;
+  dma200_pos: "any" | "above" | "below";
+  dma200_dist_min: string;
+  dma200_dist_max: string;
+  dma200_rising: boolean;
+  stage2_only: boolean;
+  turnover_min: string;
+  turnover_max: string;
+  price_min: string;
+  price_max: string;
+  action: string;
+}
+
+const DEFAULT_FILTERS: ScreenerFilters = {
+  universe: "NIFTY500",
+  search: "",
+  industry: "ALL",
+  rs_min: "",
+  rs_max: "",
+  mrs_min: "",
+  mrs_max: "",
+  mcap_min: "",
+  mcap_max: "",
+  dma200_pos: "any",
+  dma200_dist_min: "",
+  dma200_dist_max: "",
+  dma200_rising: false,
+  stage2_only: false,
+  turnover_min: "",
+  turnover_max: "",
+  price_min: "",
+  price_max: "",
+  action: "",
+};
+
+const PRESETS: Array<{ label: string; description: string; patch: Partial<ScreenerFilters> }> = [
+  {
+    label: "RS Leaders",
+    description: "RS 80+, Above 200 DMA, Avg Turnover ≥ ₹10 Cr",
+    patch: { rs_min: "80", dma200_pos: "above", turnover_min: "10" },
+  },
+  {
+    label: "Stage-2 Momentum",
+    description: "Close > 50 > 150 > 200 DMA, RS 75+, Mansfield RS > 0",
+    patch: { stage2_only: true, rs_min: "75", mrs_min: "0", turnover_min: "10" },
+  },
+  {
+    label: "Large & Mid Leaders",
+    description: "MCap ≥ ₹5,000 Cr, RS 80+, Above 200 DMA",
+    patch: { mcap_min: "5000", rs_min: "80", dma200_pos: "above" },
+  },
+  {
+    label: "Tight to 200 DMA",
+    description: "0% to +12% above 200 DMA, RS 70+, Turnover ≥ ₹5 Cr",
+    patch: { dma200_pos: "above", dma200_dist_min: "0", dma200_dist_max: "12", rs_min: "70", turnover_min: "5" },
+  },
+];
+
+function ScreenerContent() {
+  const searchParams = useSearchParams();
+  const { openStock } = useStockDrawer();
+
+  const [filters, setFilters] = useState<ScreenerFilters>(() => ({
+    ...DEFAULT_FILTERS,
+    universe: searchParams.get("universe") || "NIFTY500",
+    industry: searchParams.get("industry") || "ALL",
+    action: searchParams.get("action") || "",
+  }));
+  const [sortBy, setSortBy] = useState("rs_rating");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState<ScreenerResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [showFilters, setShowFilters] = useState(true);
+
+  const queryParams = useMemo(
+    () => ({
+      universe: filters.universe,
+      search: filters.search.trim() || undefined,
+      industry: filters.industry !== "ALL" ? filters.industry : undefined,
+      rs_min: filters.rs_min || undefined,
+      rs_max: filters.rs_max || undefined,
+      mrs_min: filters.mrs_min || undefined,
+      mrs_max: filters.mrs_max || undefined,
+      mcap_min: filters.mcap_min || undefined,
+      mcap_max: filters.mcap_max || undefined,
+      dma200_pos: filters.dma200_pos !== "any" ? filters.dma200_pos : undefined,
+      dma200_dist_min: filters.dma200_dist_min || undefined,
+      dma200_dist_max: filters.dma200_dist_max || undefined,
+      dma200_rising: filters.dma200_rising ? true : undefined,
+      stage2_only: filters.stage2_only ? true : undefined,
+      turnover_min: filters.turnover_min || undefined,
+      turnover_max: filters.turnover_max || undefined,
+      price_min: filters.price_min || undefined,
+      price_max: filters.price_max || undefined,
+      action: filters.action || undefined,
+      sort_by: sortBy,
+      sort_dir: sortDir,
+      page,
+      limit: 50,
+    }),
+    [filters, sortBy, sortDir, page]
+  );
+
+  const loadScreener = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.getScreener(queryParams);
+      setData(res);
+    } finally {
+      setLoading(false);
+    }
+  }, [queryParams]);
+
+  useEffect(() => {
+    const t = setTimeout(loadScreener, 180);
+    return () => clearTimeout(t);
+  }, [loadScreener]);
+
+  const updateFilter = <K extends keyof ScreenerFilters>(key: K, val: ScreenerFilters[K]) => {
+    setFilters((prev) => ({ ...prev, [key]: val }));
+    setPage(1);
+  };
+
+  const applyPreset = (patch: Partial<ScreenerFilters>) => {
+    setFilters((prev) => ({
+      ...DEFAULT_FILTERS,
+      universe: prev.universe,
+      ...patch,
+    }));
+    setPage(1);
+  };
+
+  const resetFilters = () => {
+    setFilters(DEFAULT_FILTERS);
+    setPage(1);
+  };
+
+  const handleSort = (col: string) => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortBy(col);
+      setSortDir("desc");
+    }
+    setPage(1);
+  };
+
+  const toggleWatchlist = async (stock: ScreenerStock, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      if (stock.in_watchlist) {
+        await api.removeFromWatchlist(1, stock.symbol);
+      } else {
+        await api.addToWatchlist(1, stock.symbol);
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((it) =>
+                it.symbol === stock.symbol ? { ...it, in_watchlist: !it.in_watchlist } : it
+              ),
+            }
+          : prev
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const SortHeader = ({ col, label, align = "right" }: { col: string; label: string; align?: "left" | "right" }) => {
+    const active = sortBy === col;
+    return (
+      <th
+        onClick={() => handleSort(col)}
+        className={`cursor-pointer select-none whitespace-nowrap px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white ${
+          align === "right" ? "text-right" : "text-left"
+        }`}
+      >
+        <span className={`inline-flex items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
+          {label}
+          {active ? (
+            sortDir === "desc" ? (
+              <ArrowDown className="h-3 w-3 text-[#1e3a8a] dark:text-blue-400" />
+            ) : (
+              <ArrowUp className="h-3 w-3 text-[#1e3a8a] dark:text-blue-400" />
+            )
+          ) : (
+            <ArrowUpDown className="h-3 w-3 opacity-35" />
+          )}
+        </span>
+      </th>
+    );
+  };
+
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
+
+  return (
+    <div className="space-y-5">
+      {/* Page Title & Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">NSE Stock Screener</h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Screen NSE equities by IBD RS Rating, Mansfield RS, Market Cap, 200 DMA, 20D Avg Turnover &amp; Share Price
+            {data?.latest_date ? ` · EOD ${formatFullDate(data.latest_date)}` : ""}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setShowFilters((s) => !s)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            {showFilters ? "Hide Filters" : "Show Filters"}
+          </button>
+
+          <button
+            onClick={resetFilters}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset
+          </button>
+
+          <button
+            type="button"
+            onClick={() => api.exportScreenerCsv(queryParams)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e3a8a] px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#1e40af]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      {/* Strategy Presets Bar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500">
+          <Sparkles className="h-3.5 w-3.5 text-[#1e3a8a] dark:text-blue-400" />
+          Presets:
+        </span>
+        {PRESETS.map((p) => (
+          <button
+            key={p.label}
+            title={p.description}
+            onClick={() => applyPreset(p.patch)}
+            className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 shadow-sm transition hover:border-[#1e3a8a] hover:text-[#1e3a8a] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-400 dark:hover:text-blue-300"
+          >
+            {p.label}
+          </button>
+        ))}
+        {filters.action && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-[#1e3a8a] ring-1 ring-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800">
+            Action: {filters.action.replaceAll("_", " ")}
+            <button onClick={() => updateFilter("action", "")} className="ml-1 font-bold hover:text-rose-600">
+              ×
+            </button>
+          </span>
+        )}
+      </div>
+
+      {/* Filter Panel */}
+      {showFilters && (
+        <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {/* Universe & Industry */}
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  NSE Universe
+                </label>
+                <select
+                  value={filters.universe}
+                  onChange={(e) => updateFilter("universe", e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <option value="NIFTY500">Nifty 500</option>
+                  <option value="NIFTY50">Nifty 50</option>
+                  <option value="NIFTYMID150">Nifty Midcap 150</option>
+                  <option value="NIFTYSML250">Nifty Smallcap 250</option>
+                  <option value="ALL">All Loaded NSE</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">Industry</label>
+                <select
+                  value={filters.industry}
+                  onChange={(e) => updateFilter("industry", e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <option value="ALL">All Industries</option>
+                  {(data?.industries ?? []).map((ind) => (
+                    <option key={ind} value={ind}>
+                      {ind}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Relative Strength (IBD RS + Mansfield RS) */}
+            <div className="space-y-2.5">
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    IBD RS Rating (1–99)
+                  </label>
+                  <div className="flex gap-1">
+                    {["70", "80", "90"].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => updateFilter("rs_min", v)}
+                        className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-blue-50 hover:text-[#1e3a8a] dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        {v}+
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    placeholder="Min (e.g. 80)"
+                    value={filters.rs_min}
+                    onChange={(e) => updateFilter("rs_min", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    placeholder="Max (99)"
+                    value={filters.rs_max}
+                    onChange={(e) => updateFilter("rs_max", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Mansfield RS (vs N500)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => updateFilter("mrs_min", "0")}
+                    className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    &gt; 0
+                  </button>
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="0.5"
+                    placeholder="Min (e.g. 0)"
+                    value={filters.mrs_min}
+                    onChange={(e) => updateFilter("mrs_min", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    type="number"
+                    step="0.5"
+                    placeholder="Max"
+                    value={filters.mrs_max}
+                    onChange={(e) => updateFilter("mrs_max", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Market Cap & Share Price */}
+            <div className="space-y-2.5">
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Market Cap (₹ Cr)
+                  </label>
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateFilter("mcap_min", "20000");
+                        updateFilter("mcap_max", "");
+                      }}
+                      className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-blue-50 hover:text-[#1e3a8a] dark:bg-slate-800 dark:text-slate-300"
+                    >
+                      Large
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateFilter("mcap_min", "5000");
+                        updateFilter("mcap_max", "20000");
+                      }}
+                      className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-blue-50 hover:text-[#1e3a8a] dark:bg-slate-800 dark:text-slate-300"
+                    >
+                      Mid
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateFilter("mcap_min", "500");
+                        updateFilter("mcap_max", "5000");
+                      }}
+                      className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-blue-50 hover:text-[#1e3a8a] dark:bg-slate-800 dark:text-slate-300"
+                    >
+                      Small
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    placeholder="Min ₹ Cr"
+                    value={filters.mcap_min}
+                    onChange={(e) => updateFilter("mcap_min", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    type="number"
+                    placeholder="Max ₹ Cr"
+                    value={filters.mcap_max}
+                    onChange={(e) => updateFilter("mcap_max", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Share Price (₹)
+                </label>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    placeholder="Min ₹"
+                    value={filters.price_min}
+                    onChange={(e) => updateFilter("price_min", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    type="number"
+                    placeholder="Max ₹"
+                    value={filters.price_max}
+                    onChange={(e) => updateFilter("price_max", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* DMA 200 & Average Turnover */}
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  200 DMA &amp; Distance (%)
+                </label>
+                <div className="mt-1 grid grid-cols-3 gap-1.5">
+                  <select
+                    value={filters.dma200_pos}
+                    onChange={(e) => updateFilter("dma200_pos", e.target.value as "any" | "above" | "below")}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1.5 text-xs font-medium outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    <option value="any">Any</option>
+                    <option value="above">Above</option>
+                    <option value="below">Below</option>
+                  </select>
+                  <input
+                    type="number"
+                    placeholder="Min %"
+                    value={filters.dma200_dist_min}
+                    onChange={(e) => updateFilter("dma200_dist_min", e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    type="number"
+                    placeholder="Max %"
+                    value={filters.dma200_dist_max}
+                    onChange={(e) => updateFilter("dma200_dist_max", e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    20D Avg Turnover (₹ Cr)
+                  </label>
+                  <div className="flex gap-1">
+                    {["5", "20", "50"].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => updateFilter("turnover_min", v)}
+                        className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-blue-50 hover:text-[#1e3a8a] dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        ≥{v}Cr
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    placeholder="Min ₹ Cr"
+                    value={filters.turnover_min}
+                    onChange={(e) => updateFilter("turnover_min", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    type="number"
+                    placeholder="Max ₹ Cr"
+                    value={filters.turnover_max}
+                    onChange={(e) => updateFilter("turnover_max", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Filter Row: Search + Trend Toggles */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-4">
+              <input
+                type="text"
+                placeholder="Filter symbol or company name..."
+                value={filters.search}
+                onChange={(e) => updateFilter("search", e.target.value)}
+                className="w-60 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+              />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={filters.dma200_rising}
+                  onChange={(e) => updateFilter("dma200_rising", e.target.checked)}
+                  className="rounded border-slate-300 text-[#1e3a8a] focus:ring-[#1e3a8a]"
+                />
+                200 DMA Rising (1M)
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={filters.stage2_only}
+                  onChange={(e) => updateFilter("stage2_only", e.target.checked)}
+                  className="rounded border-slate-300 text-[#1e3a8a] focus:ring-[#1e3a8a]"
+                />
+                Stage-2 Trend Template (Close &gt; 50 &gt; 150 &gt; 200 DMA)
+              </label>
+            </div>
+
+            <div className="text-xs font-semibold tabular-nums text-slate-500">
+              {loading ? "Filtering..." : `${data?.total ?? 0} matching stocks`}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Results Table */}
+      <div className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900">
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/80 dark:border-slate-800 dark:bg-slate-800/40">
+                <th className="w-8 px-2 py-2.5" />
+                <SortHeader col="symbol" label="Stock" align="left" />
+                <SortHeader col="close" label="Price (₹)" />
+                <SortHeader col="pct_change_1d" label="1D %" />
+                <SortHeader col="rs_rating" label="IBD RS" />
+                <SortHeader col="mansfield_rs" label="Mansfield RS" />
+                <SortHeader col="market_cap_cr" label="Market Cap" />
+                <SortHeader col="dma_200" label="200 DMA" />
+                <SortHeader col="dist_dma_200_pct" label="vs 200 DMA" />
+                <SortHeader col="avg_turnover_20_cr" label="20D Avg Turn." />
+                <SortHeader col="vol_ratio_20" label="Vol ×" />
+                <SortHeader col="ret_3m" label="3M %" />
+                <SortHeader col="pct_from_52w_high" label="vs 52W Hi" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+              {loading && !data ? (
+                <tr>
+                  <td colSpan={13} className="py-12 text-center text-slate-400">
+                    Loading NSE screener...
+                  </td>
+                </tr>
+              ) : !data || data.items.length === 0 ? (
+                <tr>
+                  <td colSpan={13} className="py-12 text-center text-slate-400">
+                    No stocks match the current filters. Try relaxing RS, Market Cap, or Turnover thresholds.
+                  </td>
+                </tr>
+              ) : (
+                data.items.map((st) => (
+                  <tr
+                    key={st.symbol}
+                    onClick={() => openStock(st.symbol)}
+                    className="cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/60"
+                  >
+                    <td className="px-2 py-2.5 text-center">
+                      <button
+                        type="button"
+                        onClick={(e) => toggleWatchlist(st, e)}
+                        className="rounded p-1 text-slate-300 hover:text-amber-500"
+                        title={st.in_watchlist ? "Remove from watchlist" : "Add to Focus Leaders watchlist"}
+                      >
+                        <Star
+                          className={`h-3.5 w-3.5 ${
+                            st.in_watchlist ? "fill-amber-400 text-amber-500" : ""
+                          }`}
+                        />
+                      </button>
+                    </td>
+                    <td className="max-w-[220px] px-3 py-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-[#1e3a8a] dark:text-blue-400">{st.symbol}</span>
+                        <a
+                          href={api.getGrowwChartUrl(st.symbol)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          title={`Open ${st.symbol} chart on Groww`}
+                          className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                        >
+                          Groww
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </a>
+                        <a
+                          href={api.getScreenerInUrl(st.symbol)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          title={`Open ${st.symbol} fundamentals on Screener.in`}
+                          className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+                        >
+                          Screener
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </a>
+                        {st.is_new_high_1y && (
+                          <span className="rounded bg-emerald-50 px-1 py-0.5 text-[9px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                            52W HI
+                          </span>
+                        )}
+                        {st.is_breakout && (
+                          <span className="rounded bg-indigo-50 px-1 py-0.5 text-[9px] font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                            BO
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        {st.company_name}
+                        {st.industry ? ` · ${st.industry}` : ""}
+                      </div>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
+                      {formatInr(st.close)}
+                    </td>
+                    <td
+                      className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
+                        (st.pct_change_1d ?? 0) >= 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      }`}
+                    >
+                      {formatPct(st.pct_change_1d)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                      <span className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-bold ${getRsBadgeClass(st.rs_rating)}`}>
+                        {st.rs_rating ?? "—"}
+                      </span>
+                    </td>
+                    <td
+                      className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
+                        (st.mansfield_rs ?? 0) >= 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      }`}
+                    >
+                      {st.mansfield_rs !== null
+                        ? `${st.mansfield_rs > 0 ? "+" : ""}${st.mansfield_rs.toFixed(1)}`
+                        : "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-700 dark:text-slate-200">
+                      {formatCrores(st.market_cap_cr, 0)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                      {formatInr(st.dma_200)}
+                    </td>
+                    <td
+                      className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
+                        (st.dist_dma_200_pct ?? 0) >= 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      }`}
+                    >
+                      {formatPct(st.dist_dma_200_pct, 1)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-slate-800 dark:text-slate-200">
+                      {formatCrores(st.avg_turnover_20_cr, 1)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                      {st.vol_ratio_20 !== null ? `${st.vol_ratio_20.toFixed(1)}×` : "—"}
+                    </td>
+                    <td
+                      className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${
+                        (st.ret_3m ?? 0) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                      }`}
+                    >
+                      {formatPct(st.ret_3m, 1)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-500 dark:text-slate-400">
+                      {formatPct(st.pct_from_52w_high, 1)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination */}
+        {data && data.total > data.limit && (
+          <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-slate-800">
+            <span className="tabular-nums">
+              Showing {(page - 1) * data.limit + 1}–{Math.min(page * data.limit, data.total)} of {data.total}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="rounded-md border border-slate-200 px-2.5 py-1 font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700"
+              >
+                Prev
+              </button>
+              <span className="tabular-nums">
+                Page {page} / {totalPages}
+              </span>
+              <button
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="rounded-md border border-slate-200 px-2.5 py-1 font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function ScreenerPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-sm text-slate-400">Loading screener...</div>}>
+      <ScreenerContent />
+    </Suspense>
+  );
+}
+
