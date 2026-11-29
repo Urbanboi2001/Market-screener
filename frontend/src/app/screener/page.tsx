@@ -6,12 +6,16 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Bookmark,
+  Check,
   Download,
   ExternalLink,
   RotateCcw,
+  Save,
   SlidersHorizontal,
   Sparkles,
   Star,
+  X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import {
@@ -91,6 +95,35 @@ const PRESETS: Array<{ label: string; description: string; patch: Partial<Screen
   },
 ];
 
+const SAVED_SCREENS_KEY = "marketpulse_nse_saved_screens_v1";
+
+interface SavedScreen {
+  id: string;
+  name: string;
+  filters: ScreenerFilters;
+  sortBy: string;
+  sortDir: "asc" | "desc";
+  savedAt: string;
+}
+
+function summarizeFilters(f: ScreenerFilters): string {
+  const parts: string[] = [f.universe];
+  if (f.industry && f.industry !== "ALL") parts.push(f.industry);
+  if (f.rs_min || f.rs_max) parts.push(`RS ${f.rs_min || "1"}–${f.rs_max || "99"}`);
+  if (f.mrs_min || f.mrs_max) parts.push(`MRS ${f.mrs_min || "-∞"}..${f.mrs_max || "+∞"}`);
+  if (f.mcap_min || f.mcap_max) parts.push(`MCap ₹${f.mcap_min || "0"}–${f.mcap_max || "∞"}Cr`);
+  if (f.dma200_pos !== "any") parts.push(`${f.dma200_pos === "above" ? ">" : "<"}200 DMA`);
+  if (f.dma200_dist_min || f.dma200_dist_max) {
+    parts.push(`200D dist ${f.dma200_dist_min || "-∞"}%..${f.dma200_dist_max || "+∞"}%`);
+  }
+  if (f.dma200_rising) parts.push("200D Rising");
+  if (f.stage2_only) parts.push("Stage-2");
+  if (f.turnover_min || f.turnover_max) parts.push(`Turn ₹${f.turnover_min || "0"}–${f.turnover_max || "∞"}Cr`);
+  if (f.price_min || f.price_max) parts.push(`Price ₹${f.price_min || "0"}–${f.price_max || "∞"}`);
+  if (f.action) parts.push(f.action.replaceAll("_", " "));
+  return parts.join(" · ");
+}
+
 function ScreenerContent() {
   const searchParams = useSearchParams();
   const { openStock } = useStockDrawer();
@@ -107,6 +140,76 @@ function ScreenerContent() {
   const [data, setData] = useState<ScreenerResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [showFilters, setShowFilters] = useState(true);
+
+  const [savedScreens, setSavedScreens] = useState<SavedScreen[]>([]);
+  const [activeSavedId, setActiveSavedId] = useState<string | null>(null);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveName, setSaveName] = useState("");
+  const [justSaved, setJustSaved] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(SAVED_SCREENS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setSavedScreens(parsed);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const persistSavedScreens = (next: SavedScreen[]) => {
+    setSavedScreens(next);
+    try {
+      window.localStorage.setItem(SAVED_SCREENS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleSaveScreen = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = saveName.trim();
+    if (!trimmed) return;
+    const existingIdx = savedScreens.findIndex(
+      (s) => s.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    const id = existingIdx >= 0 ? savedScreens[existingIdx].id : `scr_${Date.now()}`;
+    const entry: SavedScreen = {
+      id,
+      name: trimmed,
+      filters: { ...filters },
+      sortBy,
+      sortDir,
+      savedAt: new Date().toISOString(),
+    };
+    const next =
+      existingIdx >= 0
+        ? savedScreens.map((s, i) => (i === existingIdx ? entry : s))
+        : [entry, ...savedScreens];
+    persistSavedScreens(next);
+    setActiveSavedId(id);
+    setSaveName("");
+    setSaveOpen(false);
+    setJustSaved(true);
+    setTimeout(() => setJustSaved(false), 1800);
+  };
+
+  const applySavedScreen = (screen: SavedScreen) => {
+    setFilters({ ...DEFAULT_FILTERS, ...screen.filters });
+    setSortBy(screen.sortBy || "rs_rating");
+    setSortDir(screen.sortDir || "desc");
+    setActiveSavedId(screen.id);
+    setPage(1);
+  };
+
+  const deleteSavedScreen = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = savedScreens.filter((s) => s.id !== id);
+    persistSavedScreens(next);
+    if (activeSavedId === id) setActiveSavedId(null);
+  };
 
   const queryParams = useMemo(
     () => ({
@@ -154,6 +257,7 @@ function ScreenerContent() {
 
   const updateFilter = <K extends keyof ScreenerFilters>(key: K, val: ScreenerFilters[K]) => {
     setFilters((prev) => ({ ...prev, [key]: val }));
+    setActiveSavedId(null);
     setPage(1);
   };
 
@@ -163,11 +267,13 @@ function ScreenerContent() {
       universe: prev.universe,
       ...patch,
     }));
+    setActiveSavedId(null);
     setPage(1);
   };
 
   const resetFilters = () => {
     setFilters(DEFAULT_FILTERS);
+    setActiveSavedId(null);
     setPage(1);
   };
 
@@ -243,7 +349,20 @@ function ScreenerContent() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const active = savedScreens.find((s) => s.id === activeSavedId);
+              if (active && !saveName) setSaveName(active.name);
+              setSaveOpen((v) => !v);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-sm transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+          >
+            {justSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+            {justSaved ? "Saved!" : "Save Screen"}
+          </button>
+
           <button
             onClick={() => setShowFilters((s) => !s)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
@@ -271,29 +390,110 @@ function ScreenerContent() {
         </div>
       </div>
 
-      {/* Strategy Presets Bar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500">
-          <Sparkles className="h-3.5 w-3.5 text-[#1e3a8a] dark:text-blue-400" />
-          Presets:
-        </span>
-        {PRESETS.map((p) => (
-          <button
-            key={p.label}
-            title={p.description}
-            onClick={() => applyPreset(p.patch)}
-            className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 shadow-sm transition hover:border-[#1e3a8a] hover:text-[#1e3a8a] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-400 dark:hover:text-blue-300"
-          >
-            {p.label}
-          </button>
-        ))}
-        {filters.action && (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-[#1e3a8a] ring-1 ring-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800">
-            Action: {filters.action.replaceAll("_", " ")}
-            <button onClick={() => updateFilter("action", "")} className="ml-1 font-bold hover:text-rose-600">
-              ×
+      {/* Inline Save Screen Form */}
+      {saveOpen && (
+        <form
+          onSubmit={handleSaveScreen}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3 dark:border-emerald-900 dark:bg-emerald-950/30"
+        >
+          <div className="flex flex-1 flex-wrap items-center gap-2.5">
+            <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+              Save current filters &amp; sort:
+            </span>
+            <input
+              type="text"
+              autoFocus
+              value={saveName}
+              onChange={(e) => setSaveName(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setSaveOpen(false)}
+              placeholder="e.g. High RS Liquid Midcaps"
+              className="w-64 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-[#1e3a8a] dark:border-emerald-800 dark:bg-slate-900 dark:text-white"
+            />
+            <span className="hidden text-[11px] text-slate-500 xl:inline">
+              {summarizeFilters(filters)}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={!saveName.trim()}
+              className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+            >
+              Save
             </button>
+            <button
+              type="button"
+              onClick={() => setSaveOpen(false)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Strategy Presets & Saved Screens Bars */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500">
+            <Sparkles className="h-3.5 w-3.5 text-[#1e3a8a] dark:text-blue-400" />
+            Presets:
           </span>
+          {PRESETS.map((p) => (
+            <button
+              key={p.label}
+              title={p.description}
+              onClick={() => applyPreset(p.patch)}
+              className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 shadow-sm transition hover:border-[#1e3a8a] hover:text-[#1e3a8a] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-400 dark:hover:text-blue-300"
+            >
+              {p.label}
+            </button>
+          ))}
+          {filters.action && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-[#1e3a8a] ring-1 ring-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800">
+              Action: {filters.action.replaceAll("_", " ")}
+              <button onClick={() => updateFilter("action", "")} className="ml-1 font-bold hover:text-rose-600">
+                ×
+              </button>
+            </span>
+          )}
+        </div>
+
+        {savedScreens.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500">
+              <Bookmark className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              Saved:
+            </span>
+            {savedScreens.map((sc) => {
+              const isActive = sc.id === activeSavedId;
+              return (
+                <div
+                  key={sc.id}
+                  onClick={() => applySavedScreen(sc)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === "Enter" && applySavedScreen(sc)}
+                  title={summarizeFilters(sc.filters)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold shadow-sm transition ${
+                    isActive
+                      ? "border-[#1e3a8a] bg-[#eef2ff] text-[#1e3a8a] dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300"
+                      : "border-emerald-200 bg-white text-slate-700 hover:border-emerald-400 hover:text-emerald-700 dark:border-emerald-900 dark:bg-slate-900 dark:text-slate-200"
+                  }`}
+                >
+                  <span>{sc.name}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => deleteSavedScreen(sc.id, e)}
+                    title={`Delete "${sc.name}"`}
+                    className="rounded-full p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
