@@ -100,6 +100,42 @@ function getLocalWatchlistSymbolSet(): Set<string> {
   return set;
 }
 
+async function fetchStoredWatchlistsCloudOrLocal(): Promise<StoredWatchlist[]> {
+  try {
+    const res = await fetch("/api/user-watchlists", { cache: "no-store" });
+    if (res.ok) {
+      const json = (await res.json()) as { storage?: string; watchlists?: StoredWatchlist[] };
+      if (json.storage !== "none" && Array.isArray(json.watchlists)) {
+        writeLocalWatchlists(json.watchlists);
+        return json.watchlists;
+      }
+    }
+  } catch {
+    // fallback to localStorage
+  }
+  return readLocalWatchlists();
+}
+
+async function mutateCloudWatchlists(payload: Record<string, unknown>): Promise<StoredWatchlist[] | null> {
+  try {
+    const res = await fetch("/api/user-watchlists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { storage?: string; ok?: boolean; watchlists?: StoredWatchlist[] };
+      if (json.storage !== "none" && json.ok && Array.isArray(json.watchlists)) {
+        writeLocalWatchlists(json.watchlists);
+        return json.watchlists;
+      }
+    }
+  } catch {
+    // fallback to localStorage
+  }
+  return null;
+}
+
 // ---------- Client-side screener filtering (for Static Mode) ----------
 type ScreenerParams = Record<string, string | number | boolean | undefined | null>;
 
@@ -413,9 +449,11 @@ export const api = {
 
   getWatchlists: async (): Promise<{ latest_date: string | null; watchlists: Watchlist[] }> => {
     if (IS_STATIC_MODE) {
-      const raw = await fetchStaticJson<StaticScreenerFile>("/data/screener.json");
+      const [raw, stored] = await Promise.all([
+        fetchStaticJson<StaticScreenerFile>("/data/screener.json"),
+        fetchStoredWatchlistsCloudOrLocal(),
+      ]);
       const bySym = new Map(raw.items.map((it) => [it.symbol, it]));
-      const stored = readLocalWatchlists();
       const watchlists: Watchlist[] = stored.map((wl) => ({
         id: wl.id,
         name: wl.name,
@@ -445,6 +483,11 @@ export const api = {
 
   createWatchlist: async (name: string) => {
     if (IS_STATIC_MODE) {
+      const cloudRes = await mutateCloudWatchlists({ action: "create_list", name: name.trim() });
+      if (cloudRes) {
+        const last = cloudRes[cloudRes.length - 1];
+        return { id: last.id, name: last.name };
+      }
       const lists = readLocalWatchlists();
       const nextId = lists.reduce((m, x) => Math.max(m, x.id), 0) + 1;
       lists.push({ id: nextId, name: name.trim(), created_at: new Date().toISOString(), symbols: [] });
@@ -459,8 +502,11 @@ export const api = {
 
   deleteWatchlist: async (id: number) => {
     if (IS_STATIC_MODE) {
-      const lists = readLocalWatchlists().filter((w) => w.id !== id);
-      writeLocalWatchlists(lists);
+      const cloudRes = await mutateCloudWatchlists({ action: "delete_list", id });
+      if (!cloudRes) {
+        const lists = readLocalWatchlists().filter((w) => w.id !== id);
+        writeLocalWatchlists(lists);
+      }
       return { deleted: true };
     }
     return fetchJson<{ deleted: boolean }>(`/api/watchlists/${id}`, { method: "DELETE" });
@@ -471,13 +517,16 @@ export const api = {
     if (IS_STATIC_MODE) {
       const raw = await fetchStaticJson<StaticScreenerFile>("/data/screener.json");
       if (!raw.items.some((it) => it.symbol === sym)) {
-        throw new Error(`Symbol '${sym}' not found in NSE Nifty 500 database`);
+        throw new Error(`Symbol '${sym}' not found in NSE database`);
       }
-      const lists = readLocalWatchlists();
-      const target = lists.find((w) => w.id === watchlistId) || lists[0];
-      if (target && !target.symbols.includes(sym)) {
-        target.symbols.push(sym);
-        writeLocalWatchlists(lists);
+      const cloudRes = await mutateCloudWatchlists({ action: "add_symbol", watchlistId, symbol: sym });
+      if (!cloudRes) {
+        const lists = readLocalWatchlists();
+        const target = lists.find((w) => w.id === watchlistId) || lists[0];
+        if (target && !target.symbols.includes(sym)) {
+          target.symbols.push(sym);
+          writeLocalWatchlists(lists);
+        }
       }
       return { added: true, symbol: sym };
     }
@@ -490,13 +539,16 @@ export const api = {
   removeFromWatchlist: async (watchlistId: number, symbol: string) => {
     const sym = symbol.trim().toUpperCase();
     if (IS_STATIC_MODE) {
-      const lists = readLocalWatchlists();
-      for (const wl of lists) {
-        if (wl.id === watchlistId || watchlistId === 1) {
-          wl.symbols = wl.symbols.filter((s) => s !== sym);
+      const cloudRes = await mutateCloudWatchlists({ action: "remove_symbol", watchlistId, symbol: sym });
+      if (!cloudRes) {
+        const lists = readLocalWatchlists();
+        for (const wl of lists) {
+          if (wl.id === watchlistId || watchlistId === 1) {
+            wl.symbols = wl.symbols.filter((s) => s !== sym);
+          }
         }
+        writeLocalWatchlists(lists);
       }
-      writeLocalWatchlists(lists);
       return { removed: true, symbol: sym };
     }
     return fetchJson<{ removed: boolean; symbol: string }>(

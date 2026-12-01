@@ -4,9 +4,10 @@ backend/.venv/
 *.pyc
 .pytest_cache/
 
-# DuckDB binary database (regenerated locally or in GitHub Actions)
+# DuckDB binary database & local user preferences
 data/*.duckdb
 data/*.duckdb.wal
+data/user_prefs.json
 
 # Keep cached Groww slugs, fundamentals cache & exported Vercel static JSONs tracked
 !data/groww_slugs.json

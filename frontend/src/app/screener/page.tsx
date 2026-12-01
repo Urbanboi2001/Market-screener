@@ -8,6 +8,8 @@ import {
   ArrowUpDown,
   Bookmark,
   Check,
+  Cloud,
+  CloudOff,
   Download,
   ExternalLink,
   RotateCcw,
@@ -142,25 +144,14 @@ function ScreenerContent() {
   const [showFilters, setShowFilters] = useState(true);
 
   const [savedScreens, setSavedScreens] = useState<SavedScreen[]>([]);
+  const [storageMode, setStorageMode] = useState<"cloud" | "local" | "none" | null>(null);
   const [activeSavedId, setActiveSavedId] = useState<string | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
+  const [savingScreen, setSavingScreen] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
 
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(SAVED_SCREENS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) setSavedScreens(parsed);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
-  const persistSavedScreens = (next: SavedScreen[]) => {
-    setSavedScreens(next);
+  const writeLocalBackup = (next: SavedScreen[]) => {
     try {
       window.localStorage.setItem(SAVED_SCREENS_KEY, JSON.stringify(next));
     } catch {
@@ -168,10 +159,75 @@ function ScreenerContent() {
     }
   };
 
-  const handleSaveScreen = (e: React.FormEvent) => {
+  useEffect(() => {
+    let active = true;
+    let localFallback: SavedScreen[] = [];
+    try {
+      const raw = window.localStorage.getItem(SAVED_SCREENS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) localFallback = parsed;
+      }
+    } catch {
+      // ignore
+    }
+
+    fetch("/api/saved-screens", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(async (res) => {
+        if (!active || !res) {
+          if (active && localFallback.length > 0) setSavedScreens(localFallback);
+          return;
+        }
+        const mode = (res.storage || "none") as "cloud" | "local" | "none";
+        setStorageMode(mode);
+        const remoteList = Array.isArray(res.screens) ? (res.screens as SavedScreen[]) : [];
+
+        if (mode !== "none") {
+          // One-time auto-migration if user had older browser-only screens
+          if (remoteList.length === 0 && localFallback.length > 0) {
+            try {
+              const mig = await fetch("/api/saved-screens", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ screens: localFallback }),
+              });
+              if (mig.ok) {
+                const migJson = await mig.json();
+                if (active && Array.isArray(migJson.screens)) {
+                  setSavedScreens(migJson.screens);
+                  writeLocalBackup(migJson.screens);
+                  return;
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+          setSavedScreens(remoteList);
+          writeLocalBackup(remoteList);
+        } else {
+          setSavedScreens(localFallback);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setStorageMode("none");
+          setSavedScreens(localFallback);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveScreen = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = saveName.trim();
-    if (!trimmed) return;
+    if (!trimmed || savingScreen) return;
+    setSavingScreen(true);
+
     const existingIdx = savedScreens.findIndex(
       (s) => s.name.toLowerCase() === trimmed.toLowerCase()
     );
@@ -184,16 +240,45 @@ function ScreenerContent() {
       sortDir,
       savedAt: new Date().toISOString(),
     };
-    const next =
-      existingIdx >= 0
-        ? savedScreens.map((s, i) => (i === existingIdx ? entry : s))
-        : [entry, ...savedScreens];
-    persistSavedScreens(next);
-    setActiveSavedId(id);
-    setSaveName("");
-    setSaveOpen(false);
-    setJustSaved(true);
-    setTimeout(() => setJustSaved(false), 1800);
+
+    try {
+      const res = await fetch("/api/saved-screens", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(entry),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setStorageMode((json.storage || "none") as "cloud" | "local" | "none");
+        if (Array.isArray(json.screens) && json.ok) {
+          setSavedScreens(json.screens);
+          writeLocalBackup(json.screens);
+          setActiveSavedId(json.screen?.id || id);
+        } else {
+          const next =
+            existingIdx >= 0
+              ? savedScreens.map((s, i) => (i === existingIdx ? entry : s))
+              : [entry, ...savedScreens];
+          setSavedScreens(next);
+          writeLocalBackup(next);
+          setActiveSavedId(id);
+        }
+      }
+    } catch {
+      const next =
+        existingIdx >= 0
+          ? savedScreens.map((s, i) => (i === existingIdx ? entry : s))
+          : [entry, ...savedScreens];
+      setSavedScreens(next);
+      writeLocalBackup(next);
+      setActiveSavedId(id);
+    } finally {
+      setSavingScreen(false);
+      setSaveName("");
+      setSaveOpen(false);
+      setJustSaved(true);
+      setTimeout(() => setJustSaved(false), 1800);
+    }
   };
 
   const applySavedScreen = (screen: SavedScreen) => {
@@ -204,11 +289,17 @@ function ScreenerContent() {
     setPage(1);
   };
 
-  const deleteSavedScreen = (id: string, e: React.MouseEvent) => {
+  const deleteSavedScreen = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const next = savedScreens.filter((s) => s.id !== id);
-    persistSavedScreens(next);
+    setSavedScreens(next);
+    writeLocalBackup(next);
     if (activeSavedId === id) setActiveSavedId(null);
+    try {
+      await fetch(`/api/saved-screens?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    } catch {
+      // ignore
+    }
   };
 
   const queryParams = useMemo(
@@ -416,10 +507,10 @@ function ScreenerContent() {
           <div className="flex items-center gap-2">
             <button
               type="submit"
-              disabled={!saveName.trim()}
+              disabled={!saveName.trim() || savingScreen}
               className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
             >
-              Save
+              {savingScreen ? "Saving..." : "Save"}
             </button>
             <button
               type="button"
@@ -493,6 +584,24 @@ function ScreenerContent() {
                 </div>
               );
             })}
+            {storageMode === "cloud" && (
+              <span
+                title="Synced via Upstash Redis across all your devices"
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+              >
+                <Cloud className="h-3 w-3" />
+                Cloud synced
+              </span>
+            )}
+            {storageMode === "none" && (
+              <span
+                title="Connect Upstash Redis in Vercel Storage to sync saved screens across all devices"
+                className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+              >
+                <CloudOff className="h-3 w-3" />
+                This browser only
+              </span>
+            )}
           </div>
         )}
       </div>
