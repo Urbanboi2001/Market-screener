@@ -11,6 +11,8 @@ export interface StoredSavedScreen {
   filters: Record<string, unknown>;
   sortBy: string;
   sortDir: "asc" | "desc";
+  groupByIndustry?: boolean;
+  groupSortBy?: "avg_rs" | "count";
   savedAt: string;
 }
 
@@ -61,6 +63,8 @@ export async function POST(req: NextRequest) {
       filters: (body?.filters && typeof body.filters === "object" ? body.filters : {}) as Record<string, unknown>,
       sortBy: String(body?.sortBy || "rs_rating"),
       sortDir: body?.sortDir === "asc" ? "asc" : "desc",
+      groupByIndustry: body?.groupByIndustry !== undefined ? Boolean(body.groupByIndustry) : true,
+      groupSortBy: body?.groupSortBy === "count" ? "count" : "avg_rs",
       savedAt: new Date().toISOString(),
     };
 

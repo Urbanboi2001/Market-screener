@@ -169,7 +169,7 @@ def screen_stocks(
     sort_by: str = Query("rs_rating"),
     sort_dir: str = Query("desc"),
     page: int = Query(1, ge=1),
-    limit: int = Query(50, ge=1, le=500),
+    limit: int = Query(50, ge=1, le=3000),
 ):
     con = get_connection(read_only=True)
     try:

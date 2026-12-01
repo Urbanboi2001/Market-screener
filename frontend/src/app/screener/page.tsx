@@ -8,10 +8,13 @@ import {
   ArrowUpDown,
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudOff,
   Download,
   ExternalLink,
+  Layers,
   RotateCcw,
   Save,
   SlidersHorizontal,
@@ -105,7 +108,18 @@ interface SavedScreen {
   filters: ScreenerFilters;
   sortBy: string;
   sortDir: "asc" | "desc";
+  groupByIndustry?: boolean;
+  groupSortBy?: "avg_rs" | "count";
   savedAt: string;
+}
+
+interface IndustryGroup {
+  industry: string;
+  count: number;
+  avgRs: number | null;
+  avgMrs: number | null;
+  topRs: number;
+  items: ScreenerStock[];
 }
 
 function summarizeFilters(f: ScreenerFilters): string {
@@ -138,6 +152,9 @@ function ScreenerContent() {
   }));
   const [sortBy, setSortBy] = useState("rs_rating");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [groupByIndustry, setGroupByIndustry] = useState(true);
+  const [groupSortBy, setGroupSortBy] = useState<"avg_rs" | "count">("avg_rs");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ScreenerResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -238,6 +255,8 @@ function ScreenerContent() {
       filters: { ...filters },
       sortBy,
       sortDir,
+      groupByIndustry,
+      groupSortBy,
       savedAt: new Date().toISOString(),
     };
 
@@ -285,6 +304,9 @@ function ScreenerContent() {
     setFilters({ ...DEFAULT_FILTERS, ...screen.filters });
     setSortBy(screen.sortBy || "rs_rating");
     setSortDir(screen.sortDir || "desc");
+    setGroupByIndustry(screen.groupByIndustry !== undefined ? screen.groupByIndustry : true);
+    setGroupSortBy(screen.groupSortBy || "avg_rs");
+    setCollapsedGroups({});
     setActiveSavedId(screen.id);
     setPage(1);
   };
@@ -325,10 +347,10 @@ function ScreenerContent() {
       action: filters.action || undefined,
       sort_by: sortBy,
       sort_dir: sortDir,
-      page,
-      limit: 50,
+      page: groupByIndustry ? 1 : page,
+      limit: groupByIndustry ? 500 : 50,
     }),
-    [filters, sortBy, sortDir, page]
+    [filters, sortBy, sortDir, page, groupByIndustry]
   );
 
   const loadScreener = useCallback(async () => {
@@ -427,6 +449,82 @@ function ScreenerContent() {
   };
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
+
+  const groupedIndustries = useMemo<IndustryGroup[]>(() => {
+    if (!groupByIndustry || !data?.items?.length) return [];
+    const map = new Map<string, ScreenerStock[]>();
+    for (const item of data.items) {
+      const key = item.industry && item.industry.trim() ? item.industry.trim() : "Other NSE";
+      const arr = map.get(key);
+      if (arr) arr.push(item);
+      else map.set(key, [item]);
+    }
+
+    const groups: IndustryGroup[] = [];
+    for (const [industry, items] of map.entries()) {
+      // Ensure best stock in the group is at the top (secondary tie-break by RS & Mansfield RS)
+      const sortedItems = [...items].sort((a, b) => {
+        const key = sortBy as keyof ScreenerStock;
+        const va = a[key];
+        const vb = b[key];
+        const dir = sortDir === "asc" ? 1 : -1;
+        if (va !== vb) {
+          if (va === null || va === undefined) return 1;
+          if (vb === null || vb === undefined) return -1;
+          if (typeof va === "string" && typeof vb === "string") {
+            return va.localeCompare(vb) * dir;
+          }
+          const diff = (Number(va) - Number(vb)) * dir;
+          if (diff !== 0) return diff;
+        }
+        const rsDiff = (b.rs_rating ?? -1) - (a.rs_rating ?? -1);
+        if (rsDiff !== 0) return rsDiff;
+        return (b.mansfield_rs ?? -999) - (a.mansfield_rs ?? -999);
+      });
+
+      const rsVals = sortedItems.map((x) => x.rs_rating).filter((x): x is number => x !== null);
+      const mrsVals = sortedItems.map((x) => x.mansfield_rs).filter((x): x is number => x !== null);
+      const avgRs = rsVals.length ? rsVals.reduce((s, v) => s + v, 0) / rsVals.length : null;
+      const avgMrs = mrsVals.length ? mrsVals.reduce((s, v) => s + v, 0) / mrsVals.length : null;
+      const topRs = rsVals.length ? Math.max(...rsVals) : 0;
+
+      groups.push({
+        industry,
+        count: sortedItems.length,
+        avgRs,
+        avgMrs,
+        topRs,
+        items: sortedItems,
+      });
+    }
+
+    const isUnclassified = (name: string) => {
+      const n = name.toLowerCase();
+      return n === "other nse" || n === "other";
+    };
+
+    groups.sort((a, b) => {
+      const au = isUnclassified(a.industry);
+      const bu = isUnclassified(b.industry);
+      if (au !== bu) return au ? 1 : -1;
+
+      if (groupSortBy === "count") {
+        if (b.count !== a.count) return b.count - a.count;
+        return (b.avgRs ?? -1) - (a.avgRs ?? -1);
+      }
+      // Default: highest group strength (Avg RS) at the start, tie-broken by stock count & top RS
+      const avgDiff = (b.avgRs ?? -1) - (a.avgRs ?? -1);
+      if (Math.abs(avgDiff) > 0.05) return avgDiff;
+      if (b.count !== a.count) return b.count - a.count;
+      return b.topRs - a.topRs;
+    });
+
+    return groups;
+  }, [groupByIndustry, data?.items, sortBy, sortDir, groupSortBy]);
+
+  const toggleGroupCollapse = (industry: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [industry]: !prev[industry] }));
+  };
 
   return (
     <div className="space-y-5">
@@ -903,8 +1001,42 @@ function ScreenerContent() {
               </label>
             </div>
 
-            <div className="text-xs font-semibold tabular-nums text-slate-500">
-              {loading ? "Filtering..." : `${data?.total ?? 0} matching stocks`}
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupByIndustry((g) => !g);
+                  setPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                  groupByIndustry
+                    ? "border-[#1e3a8a] bg-[#eef2ff] text-[#1e3a8a] dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Group by Industry
+              </button>
+
+              {groupByIndustry && (
+                <select
+                  value={groupSortBy}
+                  onChange={(e) => setGroupSortBy(e.target.value as "avg_rs" | "count")}
+                  aria-label="Rank industry groups by"
+                  className="rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1 text-xs font-medium text-slate-700 outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <option value="avg_rs">Top Group: Highest Avg RS</option>
+                  <option value="count">Top Group: Most Matching Stocks</option>
+                </select>
+              )}
+
+              <div className="text-xs font-semibold tabular-nums text-slate-500">
+                {loading
+                  ? "Filtering..."
+                  : groupByIndustry
+                  ? `${data?.total ?? 0} stocks · ${groupedIndustries.length} industries`
+                  : `${data?.total ?? 0} matching stocks`}
+              </div>
             </div>
           </div>
         </div>
@@ -944,6 +1076,194 @@ function ScreenerContent() {
                     No stocks match the current filters. Try relaxing RS, Market Cap, or Turnover thresholds.
                   </td>
                 </tr>
+              ) : groupByIndustry ? (
+                groupedIndustries.map((grp, gIdx) => {
+                  const collapsed = Boolean(collapsedGroups[grp.industry]);
+                  return (
+                    <React.Fragment key={grp.industry}>
+                      <tr
+                        onClick={() => toggleGroupCollapse(grp.industry)}
+                        className="cursor-pointer border-y border-slate-200/80 bg-slate-50/95 transition hover:bg-slate-100/90 dark:border-slate-700/80 dark:bg-slate-800/70 dark:hover:bg-slate-800"
+                      >
+                        <td colSpan={13} className="px-3 py-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              {collapsed ? (
+                                <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                              )}
+                              <span className="rounded bg-[#1e3a8a]/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[#1e3a8a] dark:bg-blue-900/50 dark:text-blue-300">
+                                #{gIdx + 1}
+                              </span>
+                              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                {grp.industry}
+                              </span>
+                              <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                                {grp.count} {grp.count === 1 ? "stock" : "stocks"}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-3 text-[11px] tabular-nums">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                Avg RS{" "}
+                                <span
+                                  className={`ml-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${getRsBadgeClass(
+                                    grp.avgRs !== null ? Math.round(grp.avgRs) : null
+                                  )}`}
+                                >
+                                  {grp.avgRs !== null ? grp.avgRs.toFixed(1) : "—"}
+                                </span>
+                              </span>
+                              <span className="text-slate-500 dark:text-slate-400">
+                                Avg MRS{" "}
+                                <strong
+                                  className={
+                                    (grp.avgMrs ?? 0) >= 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : "text-rose-600 dark:text-rose-400"
+                                  }
+                                >
+                                  {grp.avgMrs !== null
+                                    ? `${grp.avgMrs > 0 ? "+" : ""}${grp.avgMrs.toFixed(1)}`
+                                    : "—"}
+                                </strong>
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                      {!collapsed &&
+                        grp.items.map((st) => (
+                          <tr
+                            key={st.symbol}
+                            onClick={() => openStock(st.symbol)}
+                            className="cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/60"
+                          >
+                            <td className="px-2 py-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={(e) => toggleWatchlist(st, e)}
+                                className="rounded p-1 text-slate-300 hover:text-amber-500"
+                                title={st.in_watchlist ? "Remove from watchlist" : "Add to Focus Leaders watchlist"}
+                              >
+                                <Star
+                                  className={`h-3.5 w-3.5 ${
+                                    st.in_watchlist ? "fill-amber-400 text-amber-500" : ""
+                                  }`}
+                                />
+                              </button>
+                            </td>
+                            <td className="max-w-[220px] px-3 py-2.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-[#1e3a8a] dark:text-blue-400">{st.symbol}</span>
+                                <a
+                                  href={api.getGrowwChartUrl(st.symbol)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={`Open ${st.symbol} chart on Groww`}
+                                  className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                                >
+                                  Groww
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </a>
+                                <a
+                                  href={api.getScreenerInUrl(st.symbol)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={`Open ${st.symbol} fundamentals on Screener.in`}
+                                  className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+                                >
+                                  Screener
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </a>
+                                {st.is_new_high_1y && (
+                                  <span className="rounded bg-emerald-50 px-1 py-0.5 text-[9px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                                    52W HI
+                                  </span>
+                                )}
+                                {st.is_breakout && (
+                                  <span className="rounded bg-indigo-50 px-1 py-0.5 text-[9px] font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                                    BO
+                                  </span>
+                                )}
+                              </div>
+                              <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                {st.company_name}
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
+                              {formatInr(st.close)}
+                            </td>
+                            <td
+                              className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
+                                (st.pct_change_1d ?? 0) >= 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {formatPct(st.pct_change_1d)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                              <span
+                                className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-bold ${getRsBadgeClass(
+                                  st.rs_rating
+                                )}`}
+                              >
+                                {st.rs_rating ?? "—"}
+                              </span>
+                            </td>
+                            <td
+                              className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
+                                (st.mansfield_rs ?? 0) >= 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {st.mansfield_rs !== null
+                                ? `${st.mansfield_rs > 0 ? "+" : ""}${st.mansfield_rs.toFixed(1)}`
+                                : "—"}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-700 dark:text-slate-200">
+                              {formatCrores(st.market_cap_cr, 0)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                              {formatInr(st.dma_200)}
+                            </td>
+                            <td
+                              className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
+                                (st.dist_dma_200_pct ?? 0) >= 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {formatPct(st.dist_dma_200_pct, 1)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-slate-800 dark:text-slate-200">
+                              {formatCrores(st.avg_turnover_20_cr, 1)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                              {st.vol_ratio_20 !== null ? `${st.vol_ratio_20.toFixed(1)}×` : "—"}
+                            </td>
+                            <td
+                              className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${
+                                (st.ret_3m ?? 0) >= 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {formatPct(st.ret_3m, 1)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-500 dark:text-slate-400">
+                              {formatPct(st.pct_from_52w_high, 1)}
+                            </td>
+                          </tr>
+                        ))}
+                    </React.Fragment>
+                  );
+                })
               ) : (
                 data.items.map((st) => (
                   <tr
@@ -1072,8 +1392,8 @@ function ScreenerContent() {
           </table>
         </div>
 
-        {/* Pagination */}
-        {data && data.total > data.limit && (
+        {/* Pagination (Flat view) or Top-500 note (Grouped view) */}
+        {data && data.total > data.limit && !groupByIndustry && (
           <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-slate-800">
             <span className="tabular-nums">
               Showing {(page - 1) * data.limit + 1}–{Math.min(page * data.limit, data.total)} of {data.total}
@@ -1097,6 +1417,11 @@ function ScreenerContent() {
                 Next
               </button>
             </div>
+          </div>
+        )}
+        {data && data.total > data.limit && groupByIndustry && (
+          <div className="border-t border-slate-100 px-4 py-2.5 text-center text-[11px] text-slate-500 dark:border-slate-800">
+            Grouping top {data.limit} of {data.total} matching stocks by Industry. Tighten filters (e.g. RS, Market Cap, or Turnover) to see every match grouped, or switch off &quot;Group by Industry&quot; to paginate all {data.total}.
           </div>
         )}
       </div>
