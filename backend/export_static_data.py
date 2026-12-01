@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from app.config import BASE_DIR, UNIVERSES
-from app.db import get_connection
+from app.db import get_connection, get_latest_complete_trade_date
 from app.ingestion.groww import resolve_groww_slug
 from app.routers.industries import get_industries_overview
 from app.routers.market_health import get_market_health, get_todays_action
@@ -33,7 +33,7 @@ def _write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
 
 
-def _resolve_all_groww_slugs(rows: List[tuple], max_workers: int = 12) -> Dict[str, str]:
+def _resolve_all_groww_slugs(rows: List[tuple], max_workers: int = 20) -> Dict[str, str]:
     slugs: Dict[str, str] = {}
     total = len(rows)
     logger.info("Resolving Groww chart slugs for %d NSE stocks (cached slugs are instant)...", total)
@@ -61,8 +61,7 @@ def export_all_static_data() -> None:
 
     con = get_connection()
     try:
-        latest_row = con.execute("SELECT MAX(trade_date) FROM daily_metrics").fetchone()
-        latest_date = latest_row[0] if latest_row else None
+        latest_date = get_latest_complete_trade_date(con)
         if latest_date is None:
             raise RuntimeError("DuckDB has no daily_metrics. Run `python sync_cli.py --mode full` first.")
 

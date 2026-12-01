@@ -4,8 +4,8 @@ from typing import List, Optional
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 
-from app.config import DEFAULT_UNIVERSE, UNIVERSES
-from app.db import get_connection
+from app.config import DEFAULT_SCREENER_UNIVERSE, UNIVERSES
+from app.db import get_connection, get_latest_complete_trade_date
 from app.routers.utils import clean_int, clean_num
 
 router = APIRouter(prefix="/api", tags=["screener"])
@@ -53,8 +53,7 @@ def _build_screener_query(
     price_max: Optional[float],
     action: Optional[str],
 ):
-    latest_row = con.execute("SELECT MAX(trade_date) FROM daily_metrics").fetchone()
-    latest_date = latest_row[0] if latest_row else None
+    latest_date = get_latest_complete_trade_date(con)
     if latest_date is None:
         return None, "", []
 
@@ -148,7 +147,7 @@ def _build_screener_query(
 
 @router.get("/screener")
 def screen_stocks(
-    universe: str = Query(DEFAULT_UNIVERSE),
+    universe: str = Query(DEFAULT_SCREENER_UNIVERSE),
     search: Optional[str] = Query(None),
     industry: Optional[str] = Query(None),
     rs_min: Optional[int] = Query(None),
@@ -302,7 +301,7 @@ def screen_stocks(
 
 @router.get("/screener/export")
 def export_screener_csv(
-    universe: str = Query(DEFAULT_UNIVERSE),
+    universe: str = Query(DEFAULT_SCREENER_UNIVERSE),
     search: Optional[str] = Query(None),
     industry: Optional[str] = Query(None),
     rs_min: Optional[int] = Query(None),

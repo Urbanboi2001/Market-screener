@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import RedirectResponse
-from app.db import get_connection
+from app.db import get_connection, get_latest_complete_trade_date
 from app.ingestion.groww import get_groww_chart_url
 from app.routers.utils import clean_int, clean_num
 
@@ -35,8 +35,7 @@ def search_stocks(q: str = Query(..., min_length=1), limit: int = Query(12, ge=1
     prefix = f"{q.strip().upper()}%"
     con = get_connection(read_only=True)
     try:
-        latest_row = con.execute("SELECT MAX(trade_date) FROM daily_metrics").fetchone()
-        latest_date = latest_row[0] if latest_row else None
+        latest_date = get_latest_complete_trade_date(con)
 
         df = con.execute(
             """

@@ -1,4 +1,5 @@
 import io
+import json
 import logging
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -10,9 +11,30 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-from app.config import HISTORY_PERIOD, NSE_BHAVCOPY_URL, UNIVERSES
+from app.config import DATA_DIR, HISTORY_PERIOD, NSE_BHAVCOPY_URL, UNIVERSES
 
 logger = logging.getLogger(__name__)
+FUNDAMENTALS_CACHE_PATH = DATA_DIR / "fundamentals_cache.json"
+
+
+def load_fundamentals_cache() -> Dict[str, Dict]:
+    if FUNDAMENTALS_CACHE_PATH.exists():
+        try:
+            data = json.loads(FUNDAMENTALS_CACHE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_fundamentals_cache(cache: Dict[str, Dict]) -> None:
+    try:
+        FUNDAMENTALS_CACHE_PATH.write_text(
+            json.dumps(cache, separators=(",", ":"), sort_keys=True), encoding="utf-8"
+        )
+    except Exception as exc:
+        logger.debug("Failed to save fundamentals cache: %s", exc)
 
 NSE_HEADERS = {
     "User-Agent": (
@@ -195,9 +217,9 @@ def fetch_nse_bhavcopy(target_date: date) -> Optional[pd.DataFrame]:
 
         col_map = {c.strip(): c for c in raw.columns}
         if "SctySrs" in col_map:
-            raw = raw[raw[col_map["SctySrs"]].astype(str).str.strip() == "EQ"]
+            raw = raw[raw[col_map["SctySrs"]].astype(str).str.strip().isin(["EQ", "BE"])]
         elif "SERIES" in col_map:
-            raw = raw[raw[col_map["SERIES"]].astype(str).str.strip() == "EQ"]
+            raw = raw[raw[col_map["SERIES"]].astype(str).str.strip().isin(["EQ", "BE"])]
 
         sym_col = col_map.get("TckrSymb") or col_map.get("SYMBOL")
         open_col = col_map.get("OpnPric") or col_map.get("OPEN")

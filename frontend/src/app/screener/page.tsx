@@ -51,7 +51,7 @@ interface ScreenerFilters {
 }
 
 const DEFAULT_FILTERS: ScreenerFilters = {
-  universe: "NIFTY500",
+  universe: "ALL_NSE",
   search: "",
   industry: "ALL",
   rs_min: "",
@@ -130,7 +130,7 @@ function ScreenerContent() {
 
   const [filters, setFilters] = useState<ScreenerFilters>(() => ({
     ...DEFAULT_FILTERS,
-    universe: searchParams.get("universe") || "NIFTY500",
+    universe: searchParams.get("universe") || "ALL_NSE",
     industry: searchParams.get("industry") || "ALL",
     action: searchParams.get("action") || "",
   }));
@@ -512,11 +512,11 @@ function ScreenerContent() {
                   onChange={(e) => updateFilter("universe", e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 >
+                  <option value="ALL_NSE">All NSE Stocks</option>
                   <option value="NIFTY500">Nifty 500</option>
                   <option value="NIFTY50">Nifty 50</option>
                   <option value="NIFTYMID150">Nifty Midcap 150</option>
                   <option value="NIFTYSML250">Nifty Smallcap 250</option>
-                  <option value="ALL">All Loaded NSE</option>
                 </select>
               </div>
               <div>

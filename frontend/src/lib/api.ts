@@ -113,7 +113,7 @@ function filterAndSortStaticScreener(
   raw: StaticScreenerFile,
   params: ScreenerParams
 ): { filtered: ScreenerStock[]; industries: string[]; latest_date: string | null } {
-  const universe = String(params.universe || "NIFTY500").toUpperCase();
+  const universe = String(params.universe || "ALL_NSE").toUpperCase();
   const search = String(params.search || "").trim().toUpperCase();
   const industry = String(params.industry || "").trim();
   const rsMin = numOrNull(params.rs_min);
@@ -141,7 +141,7 @@ function filterAndSortStaticScreener(
       growwSlugMap[it.symbol] = it.groww_slug;
     }
 
-    if (universe !== "ALL" && !it.indices.includes(universe)) continue;
+    if (universe !== "ALL" && universe !== "ALL_NSE" && !it.indices.includes(universe)) continue;
     if (search) {
       const hay = `${it.symbol} ${it.company_name} ${it.industry || ""}`.toUpperCase();
       if (!hay.includes(search)) continue;

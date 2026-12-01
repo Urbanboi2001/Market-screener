@@ -66,6 +66,11 @@ def compute_universe_breadth(
         }
     ).sort_index()
 
+    # Drop sparse/partial dates (<50% of typical universe coverage) so breadth never spikes on holidays/partial feeds
+    if len(agg) >= 5:
+        median_cov = float(agg["total_stocks"].median())
+        agg = agg[agg["total_stocks"] >= max(1.0, median_cov * 0.5)]
+
     # Participation percentages
     for ma in (20, 50, 100, 200):
         agg[f"pct_above_{ma}d"] = np.where(

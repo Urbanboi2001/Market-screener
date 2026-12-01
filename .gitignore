@@ -8,8 +8,9 @@ backend/.venv/
 data/*.duckdb
 data/*.duckdb.wal
 
-# Keep cached Groww slugs & exported Vercel static JSONs tracked
+# Keep cached Groww slugs, fundamentals cache & exported Vercel static JSONs tracked
 !data/groww_slugs.json
+!data/fundamentals_cache.json
 !frontend/public/data/
 
 # Node / Next.js

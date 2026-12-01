@@ -78,7 +78,7 @@ def parse_nse_index_csv(text: str) -> List[Dict[str, str]]:
     rows: List[Dict[str, str]] = []
     reader = csv.DictReader(io.StringIO(text.strip()))
     for raw in reader:
-        # Normalize column names
+        # Normalize column names (handles EQUITY_L.csv headers like ' SERIES', ' ISIN NUMBER', 'NAME OF COMPANY')
         norm = {k.strip().lower(): (v.strip() if isinstance(v, str) else "") for k, v in raw.items() if k}
         symbol = norm.get("symbol", "").upper()
         if not symbol or symbol == "DUMMY" or symbol.startswith("DUMMY"):
@@ -86,12 +86,20 @@ def parse_nse_index_csv(text: str) -> List[Dict[str, str]]:
         series = norm.get("series", "EQ").upper()
         if series and series not in ("EQ", "BE", ""):
             continue
+        company_name = (
+            norm.get("company name")
+            or norm.get("name of company")
+            or norm.get("company_name")
+            or symbol
+        )
+        isin = norm.get("isin code") or norm.get("isin number") or norm.get("isin") or ""
+        industry = norm.get("industry") or ""
         rows.append(
             {
                 "symbol": symbol,
-                "company_name": norm.get("company name") or norm.get("company_name") or symbol,
-                "industry": norm.get("industry") or "Other",
-                "isin": norm.get("isin code") or norm.get("isin") or "",
+                "company_name": company_name,
+                "industry": industry,
+                "isin": isin,
             }
         )
     return rows
@@ -103,8 +111,11 @@ def fetch_universe_constituents(index_code: str, timeout: float = 20.0) -> List[
         raise ValueError(f"Unknown universe: {index_code}")
 
     url = meta["csv_url"]
+    headers = {**HEADERS}
+    if "nseindia.com" in url:
+        headers["Referer"] = "https://www.nseindia.com/"
     try:
-        with httpx.Client(headers=HEADERS, timeout=timeout, follow_redirects=True) as client:
+        with httpx.Client(headers=headers, timeout=timeout, follow_redirects=True) as client:
             resp = client.get(url)
             resp.raise_for_status()
             parsed = parse_nse_index_csv(resp.text)
@@ -114,7 +125,7 @@ def fetch_universe_constituents(index_code: str, timeout: float = 20.0) -> List[
     except Exception as exc:
         logger.warning("Failed to fetch %s from %s: %s", index_code, url, exc)
 
-    if index_code in ("NIFTY50", "NIFTY500"):
+    if index_code in ("NIFTY50", "NIFTY500", "ALL_NSE"):
         logger.warning("Using built-in Nifty 50 fallback constituents for %s", index_code)
         return [
             {"symbol": sym, "company_name": name, "industry": ind, "isin": isin}
@@ -139,13 +150,24 @@ def fetch_all_constituents(universes: List[str] | None = None) -> Tuple[Dict[str
         for r in rows:
             sym = r["symbol"]
             if sym not in stocks_map:
-                stocks_map[sym] = r
+                stocks_map[sym] = dict(r)
             else:
-                # Fill missing metadata if available
-                if not stocks_map[sym].get("industry") and r.get("industry"):
+                # Prefer richer industry & ISIN metadata from Nifty index CSVs
+                if r.get("industry") and (not stocks_map[sym].get("industry") or stocks_map[sym]["industry"] == "Other"):
                     stocks_map[sym]["industry"] = r["industry"]
                 if not stocks_map[sym].get("isin") and r.get("isin"):
                     stocks_map[sym]["isin"] = r["isin"]
+
+    # Ensure ALL_NSE includes any Nifty index constituent as well, and default blank industry cleanly
+    if "ALL_NSE" in membership:
+        all_set = set(membership["ALL_NSE"])
+        for sym in stocks_map:
+            all_set.add(sym)
+        membership["ALL_NSE"] = sorted(all_set)
+
+    for info in stocks_map.values():
+        if not info.get("industry"):
+            info["industry"] = "Other NSE"
 
     return stocks_map, membership
 

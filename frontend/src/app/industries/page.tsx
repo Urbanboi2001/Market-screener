@@ -43,6 +43,7 @@ export default function IndustriesPage() {
           className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
         >
           <option value="NIFTY500">Nifty 500</option>
+          <option value="ALL_NSE">All NSE</option>
           <option value="NIFTY50">Nifty 50</option>
           <option value="NIFTYMID150">Nifty Midcap 150</option>
           <option value="NIFTYSML250">Nifty Smallcap 250</option>

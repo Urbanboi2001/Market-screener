@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.db import get_connection
+from app.db import get_connection, get_latest_complete_trade_date
 from app.routers.utils import clean_int, clean_num
 
 router = APIRouter(prefix="/api/watchlists", tags=["watchlists"])
@@ -19,8 +19,7 @@ class AddItemBody(BaseModel):
 def list_watchlists():
     con = get_connection(read_only=True)
     try:
-        latest_row = con.execute("SELECT MAX(trade_date) FROM daily_metrics").fetchone()
-        latest_date = latest_row[0] if latest_row else None
+        latest_date = get_latest_complete_trade_date(con)
 
         wls = con.execute("SELECT id, name, created_at FROM watchlists ORDER BY id ASC").fetchall()
         result = []

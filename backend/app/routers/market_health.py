@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query
 from app.config import DEFAULT_UNIVERSE, UNIVERSES
-from app.db import get_connection
+from app.db import get_connection, get_latest_complete_trade_date
 from app.routers.utils import ad_ratio_status, clean_int, clean_num, participation_status
 
 router = APIRouter(prefix="/api", tags=["market-health"])
@@ -224,8 +224,7 @@ def get_todays_action(
     uni = universe.upper() if universe.upper() in UNIVERSES else DEFAULT_UNIVERSE
     con = get_connection(read_only=True)
     try:
-        latest_row = con.execute("SELECT MAX(trade_date) FROM daily_metrics").fetchone()
-        latest_date = latest_row[0] if latest_row else None
+        latest_date = get_latest_complete_trade_date(con)
         if latest_date is None:
             return {"latest_date": None, "universe": uni, "buckets": {}}
 

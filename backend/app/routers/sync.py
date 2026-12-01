@@ -2,7 +2,7 @@ from typing import Optional
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from app.db import get_connection
+from app.db import get_connection, get_latest_complete_trade_date
 from app.ingestion.pipeline import sync_state, trigger_sync_async
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
@@ -17,8 +17,15 @@ class TriggerSyncBody(BaseModel):
 def get_sync_status():
     con = get_connection(read_only=True)
     try:
-        latest_trade_date = con.execute("SELECT MAX(trade_date) FROM daily_metrics").fetchone()[0]
-        total_stocks = con.execute("SELECT COUNT(DISTINCT symbol) FROM daily_metrics").fetchone()[0]
+        latest_trade_date = get_latest_complete_trade_date(con)
+        total_stocks = (
+            con.execute(
+                "SELECT COUNT(DISTINCT symbol) FROM daily_metrics WHERE trade_date = ?",
+                [latest_trade_date],
+            ).fetchone()[0]
+            if latest_trade_date
+            else 0
+        )
         last_run = con.execute(
             """
             SELECT id, started_at, finished_at, status, mode, symbols_synced, latest_trade_date, message

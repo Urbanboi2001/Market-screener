@@ -169,3 +169,29 @@ def init_db(db_path: Optional[Path] = None) -> None:
     finally:
         con.close()
 
+
+def get_latest_complete_trade_date(con: duckdb.DuckDBPyConnection):
+    """
+    Returns the most recent trade_date in daily_metrics that has at least 50%
+    of peak stock coverage, preventing partial Yahoo/holiday dates from hiding
+    the full NSE universe.
+    """
+    row = con.execute(
+        """
+        WITH counts AS (
+            SELECT trade_date, COUNT(*) AS cnt
+            FROM daily_metrics
+            GROUP BY trade_date
+        ),
+        peak AS (
+            SELECT MAX(cnt) AS max_cnt FROM counts
+        )
+        SELECT c.trade_date
+        FROM counts c, peak p
+        WHERE c.cnt >= GREATEST(1, p.max_cnt * 0.5)
+        ORDER BY c.trade_date DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    return row[0] if row else None
+

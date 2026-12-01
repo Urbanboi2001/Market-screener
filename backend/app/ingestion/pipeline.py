@@ -15,6 +15,8 @@ from app.ingestion.market_data import (
     fetch_fundamentals_parallel,
     fetch_nse_bhavcopy,
     fetch_stock_history_batched,
+    load_fundamentals_cache,
+    save_fundamentals_cache,
 )
 
 logger = logging.getLogger(__name__)
@@ -161,7 +163,7 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                 symbols=symbols,
                 period=HISTORY_PERIOD,
                 start_date=start_dt,
-                batch_size=50,
+                batch_size=100,
                 progress_cb=_ohlcv_progress,
             )
 
@@ -176,68 +178,106 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                 )
                 con.unregister("tmp_prices")
 
-            # Optional: overlay latest NSE Bhavcopy exact turnover for today/yesterday if available
-            sync_state.update(stage="bhavcopy", percent=62, message="Checking NSE EOD Bhavcopy for exact turnover...")
+            # Overlay/insert latest NSE Bhavcopy EOD prices & exact turnover if available
+            sync_state.update(stage="bhavcopy", percent=62, message="Fetching NSE EOD Bhavcopy for authoritative prices & turnover...")
             today_dt = date.today()
-            for offset in range(0, 4):
+            for offset in range(0, 5):
                 candidate = today_dt - timedelta(days=offset)
                 if candidate.weekday() >= 5:
                     continue
                 bhav = fetch_nse_bhavcopy(candidate)
                 if bhav is not None and not bhav.empty:
-                    bhav = bhav[bhav["symbol"].isin(stocks_map)]
+                    bhav = bhav[bhav["symbol"].isin(stocks_map)].drop_duplicates(subset=["symbol"], keep="last")
                     if not bhav.empty:
                         con.register("tmp_bhav", bhav)
-                        # Only update turnover_cr on existing rows or insert if date is newer than stored
+                        # Guard against unadjusted corporate-action split spikes (>30% single-day jump vs prior close)
                         con.execute(
                             """
-                            UPDATE daily_prices AS dp
-                            SET turnover_cr = b.turnover_cr,
-                                volume = CASE WHEN b.volume > 0 THEN b.volume ELSE dp.volume END
-                            FROM tmp_bhav AS b
-                            WHERE dp.symbol = b.symbol AND dp.trade_date = b.trade_date
+                            INSERT OR REPLACE INTO daily_prices
+                            SELECT
+                                b.symbol,
+                                b.trade_date,
+                                b.open,
+                                b.high,
+                                b.low,
+                                b.close,
+                                b.volume,
+                                b.turnover_cr
+                            FROM tmp_bhav b
+                            LEFT JOIN (
+                                SELECT symbol, close AS prev_close
+                                FROM daily_prices
+                                QUALIFY ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) = 1
+                            ) prev ON b.symbol = prev.symbol
+                            WHERE prev.prev_close IS NULL
+                               OR (b.close / NULLIF(prev.prev_close, 0) BETWEEN 0.70 AND 1.35)
                             """
                         )
                         con.unregister("tmp_bhav")
+                        logger.info("Merged NSE Bhavcopy (%s) for %d tracked symbols", candidate, len(bhav))
                     break
 
-            # 4. Refresh stale/missing fundamentals (shares_outstanding & market_cap_cr)
+            # 4. Hydrate fundamentals from persistent disk cache, then refresh missing/stale ones
+            fund_cache = load_fundamentals_cache()
+            if fund_cache:
+                cache_rows = []
+                for sym, vals in fund_cache.items():
+                    if sym in stocks_map and (vals.get("shares") or vals.get("mcap_cr")):
+                        cache_rows.append(
+                            (
+                                sym,
+                                vals.get("shares"),
+                                vals.get("mcap_cr"),
+                                vals.get("updated_at") or datetime.now().isoformat(),
+                            )
+                        )
+                if cache_rows:
+                    cache_df = pd.DataFrame(
+                        cache_rows,
+                        columns=["symbol", "shares_outstanding", "market_cap_cr", "updated_at"],
+                    )
+                    cache_df["updated_at"] = pd.to_datetime(cache_df["updated_at"], errors="coerce").fillna(
+                        pd.Timestamp.now()
+                    )
+                    con.register("tmp_fcache", cache_df)
+                    con.execute(
+                        """
+                        UPDATE stocks AS s
+                        SET shares_outstanding = COALESCE(s.shares_outstanding, c.shares_outstanding),
+                            market_cap_cr = COALESCE(s.market_cap_cr, c.market_cap_cr),
+                            fundamentals_updated_at = COALESCE(s.fundamentals_updated_at, c.updated_at)
+                        FROM tmp_fcache AS c
+                        WHERE s.symbol = c.symbol
+                        """
+                    )
+                    con.unregister("tmp_fcache")
+
             ttl_cutoff = datetime.now() - timedelta(days=FUNDAMENTALS_TTL_DAYS)
-            if effective_mode == "full":
-                stale_syms = [
-                    r[0]
-                    for r in con.execute(
-                        """
-                        SELECT symbol FROM stocks
-                        WHERE shares_outstanding IS NULL
-                           OR market_cap_cr IS NULL
-                           OR fundamentals_updated_at IS NULL
-                           OR fundamentals_updated_at < ?
-                        """,
-                        [ttl_cutoff],
-                    ).fetchall()
-                ]
-            else:
-                stale_syms = [
-                    r[0]
-                    for r in con.execute(
-                        """
-                        SELECT symbol FROM stocks
-                        WHERE shares_outstanding IS NULL
-                           OR fundamentals_updated_at IS NULL
-                           OR fundamentals_updated_at < ?
-                        """,
-                        [ttl_cutoff],
-                    ).fetchall()
-                ]
+            stale_syms = [
+                r[0]
+                for r in con.execute(
+                    """
+                    SELECT DISTINCT s.symbol
+                    FROM stocks s
+                    JOIN daily_prices dp ON s.symbol = dp.symbol
+                    WHERE s.shares_outstanding IS NULL
+                       OR s.fundamentals_updated_at IS NULL
+                       OR s.fundamentals_updated_at < ?
+                    """,
+                    [ttl_cutoff],
+                ).fetchall()
+            ]
 
             if stale_syms:
+                logger.info("Fetching fundamentals (shares & market cap) for %d symbols...", len(stale_syms))
+
                 def _fund_progress(done: int, total: int, msg: str) -> None:
                     pct = 64 + int((done / max(1, total)) * 18)
                     sync_state.update(stage="fundamentals", percent=pct, message=msg)
 
-                fund_map = fetch_fundamentals_parallel(stale_syms, max_workers=12, progress_cb=_fund_progress)
+                fund_map = fetch_fundamentals_parallel(stale_syms, max_workers=20, progress_cb=_fund_progress)
                 now_ts = datetime.now()
+                now_iso = now_ts.isoformat()
                 for sym, vals in fund_map.items():
                     con.execute(
                         """
@@ -249,6 +289,12 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                         """,
                         [vals.get("shares_outstanding"), vals.get("market_cap_cr"), now_ts, sym],
                     )
+                    fund_cache[sym] = {
+                        "shares": vals.get("shares_outstanding"),
+                        "mcap_cr": vals.get("market_cap_cr"),
+                        "updated_at": now_iso,
+                    }
+                save_fundamentals_cache(fund_cache)
 
         # 5. Recompute daily_metrics & market_breadth_daily
         sync_state.update(stage="analytics", percent=85, message="Computing RS Ratings, Mansfield RS, DMAs & Turnover...")
