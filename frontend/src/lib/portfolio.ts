@@ -446,3 +446,113 @@ export function snapTradeDateToSeries(txDate: string, seriesDates: string[]): st
   return last;
 }
 
+export interface TrailingStopResult {
+  trailPct: number;
+  startDate: string;
+  endDate: string | null;
+  isOpen: boolean;
+  entryPrice: number;
+  peakSinceEntry: number;
+  currentTrailingSL: number;
+  breached: boolean;
+  bufferPct: number;
+  profitLocked: boolean;
+  profitLockedPct: number;
+  byDate: Map<string, number>;
+}
+
+/**
+ * Computes a step-up Trailing Stop-Loss (default 5%) from entry date onwards.
+ * Tracks the highest closing price reached since entry (initialized to entry price)
+ * so the stop-loss only ratchets UP and never moves down on pullbacks.
+ */
+export function computeTrailingStopMetrics(
+  series: Array<{ date: string; close: number | null }>,
+  transactions: PortfolioTransaction[],
+  trailPct = 5,
+  fallbackCurrentClose?: number | null
+): TrailingStopResult | null {
+  if (!transactions || transactions.length === 0) return null;
+
+  const sorted = [...transactions].sort((a, b) => a.date.localeCompare(b.date));
+
+  let runningShares = 0;
+  let cycleStartDate: string | null = null;
+  let cycleEndDate: string | null = null;
+  let cycleBoughtShares = 0;
+  let cycleBoughtAmt = 0;
+
+  for (const tx of sorted) {
+    if (tx.action === "Buy") {
+      if (runningShares === 0) {
+        cycleStartDate = tx.date;
+        cycleEndDate = null;
+        cycleBoughtShares = 0;
+        cycleBoughtAmt = 0;
+      }
+      runningShares += tx.shares;
+      cycleBoughtShares += tx.shares;
+      cycleBoughtAmt += tx.shares * tx.price;
+    } else {
+      runningShares = Math.max(0, runningShares - tx.shares);
+      if (runningShares === 0 && cycleStartDate) {
+        cycleEndDate = tx.date;
+      }
+    }
+  }
+
+  if (!cycleStartDate || cycleBoughtShares <= 0) return null;
+
+  const entryPrice = cycleBoughtAmt / cycleBoughtShares;
+  const factor = 1 - trailPct / 100;
+  const byDate = new Map<string, number>();
+
+  let peak = entryPrice;
+  let lastValidClose: number | null = fallbackCurrentClose ?? null;
+
+  for (const bar of series) {
+    if (bar.close !== null && Number.isFinite(bar.close)) {
+      lastValidClose = bar.close;
+    }
+    if (bar.date < cycleStartDate) continue;
+    if (cycleEndDate && bar.date > cycleEndDate) continue;
+
+    if (bar.close !== null && Number.isFinite(bar.close) && bar.close > peak) {
+      peak = bar.close;
+    }
+    byDate.set(bar.date, Number((peak * factor).toFixed(2)));
+  }
+
+  // If the buy happened today (after latest EOD bar), still evaluate peak using latest close/entry
+  if (byDate.size === 0 && series.length > 0) {
+    const lastBar = series[series.length - 1];
+    if (lastBar.close !== null && Number.isFinite(lastBar.close) && lastBar.close > peak) {
+      peak = lastBar.close;
+    }
+  }
+
+  const currentTrailingSL = Number((peak * factor).toFixed(2));
+  const refClose = lastValidClose ?? entryPrice;
+  const breached = currentTrailingSL > 0 && refClose <= currentTrailingSL;
+  const bufferPct =
+    currentTrailingSL > 0 ? ((refClose - currentTrailingSL) / currentTrailingSL) * 100 : 0;
+  const profitLocked = currentTrailingSL > entryPrice;
+  const profitLockedPct =
+    entryPrice > 0 ? ((currentTrailingSL - entryPrice) / entryPrice) * 100 : 0;
+
+  return {
+    trailPct,
+    startDate: cycleStartDate,
+    endDate: cycleEndDate,
+    isOpen: runningShares > 0,
+    entryPrice,
+    peakSinceEntry: Number(peak.toFixed(2)),
+    currentTrailingSL,
+    breached,
+    bufferPct,
+    profitLocked,
+    profitLockedPct,
+    byDate,
+  };
+}
+

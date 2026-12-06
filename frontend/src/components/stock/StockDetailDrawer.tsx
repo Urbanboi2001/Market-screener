@@ -35,6 +35,7 @@ import {
   getRsBadgeClass,
 } from "@/lib/format";
 import {
+  computeTrailingStopMetrics,
   fetchPortfolioData,
   PORTFOLIO_UPDATED_EVENT,
   snapTradeDateToSeries,
@@ -429,6 +430,28 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
     return { plottedMarkers: markers, hiddenTradesCount: hidden, tradesByDate: byDate };
   }, [data?.series, stockTransactions]);
 
+  // Compute 5% Trailing Stop-Loss step-up series from entry date onwards
+  const trailingStop = useMemo(
+    () =>
+      computeTrailingStopMetrics(
+        data?.series || [],
+        stockTransactions,
+        5,
+        data?.summary?.close
+      ),
+    [data?.series, stockTransactions, data?.summary?.close]
+  );
+
+  // Enrich chart series with trailing_sl_5 values when trades overlay is enabled
+  const chartSeries = useMemo(() => {
+    const series = data?.series || [];
+    if (!showTrades || !trailingStop) return series;
+    return series.map((bar) => ({
+      ...bar,
+      trailing_sl_5: trailingStop.byDate.get(bar.date) ?? null,
+    }));
+  }, [data?.series, showTrades, trailingStop]);
+
   // Compute padded Y-axis domain so Buy/Sell markers & pill labels never get clipped
   const yDomain = useMemo<[number, number] | ["auto", "auto"]>(() => {
     const series = data?.series || [];
@@ -462,6 +485,10 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
           minVal = positionInfo.stopLoss5Pct;
         }
       }
+      if (trailingStop && trailingStop.currentTrailingSL > 0) {
+        if (trailingStop.currentTrailingSL < minVal) minVal = trailingStop.currentTrailingSL;
+        if (trailingStop.currentTrailingSL > maxVal) maxVal = trailingStop.currentTrailingSL;
+      }
     }
     if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return ["auto", "auto"];
 
@@ -470,7 +497,7 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
     const lower = Math.max(0, minVal - span * padRatio);
     const upper = maxVal + span * padRatio;
     return [Number(lower.toFixed(2)), Number(upper.toFixed(2))];
-  }, [data?.series, plottedMarkers, positionInfo, showTrades]);
+  }, [data?.series, plottedMarkers, positionInfo, showTrades, trailingStop]);
 
   const s = data?.summary;
   const rangeOptions: StockChartRange[] = IS_STATIC_MODE
@@ -664,6 +691,12 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                         <span className="flex items-center gap-1 font-medium text-orange-600 dark:text-orange-400">
                           ◆ 5% SL
                         </span>
+                        {trailingStop && (
+                          <span className="flex items-center gap-1 font-medium text-violet-600 dark:text-violet-400">
+                            <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-violet-600 dark:border-violet-400" />
+                            5% Trail SL
+                          </span>
+                        )}
                         <span className="flex items-center gap-1 font-medium text-rose-600 dark:text-rose-400">
                           ▼ OUT (Sell)
                         </span>
@@ -691,7 +724,7 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                 <div className="h-72 w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart
-                      data={data.series}
+                      data={chartSeries}
                       margin={{ top: 18, right: 16, left: 0, bottom: 12 }}
                     >
                       <defs>
@@ -809,6 +842,21 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                         dot={false}
                       />
 
+                      {/* 5% Trailing Stop-Loss step-up line from entry date onwards */}
+                      {showTrades && trailingStop && (
+                        <Line
+                          type="stepAfter"
+                          dataKey="trailing_sl_5"
+                          name="5% Trail SL"
+                          stroke="#7c3aed"
+                          strokeWidth={2}
+                          strokeDasharray="6 3"
+                          dot={false}
+                          activeDot={{ r: 4, fill: "#7c3aed", stroke: "#ffffff", strokeWidth: 1.5 }}
+                          connectNulls={false}
+                        />
+                      )}
+
                       {/* Buy (IN) / Sell (OUT) execution markers */}
                       {showTrades &&
                         plottedMarkers.map((m) => (
@@ -877,6 +925,32 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                               {positionInfo.slBreached
                                 ? "Below SL"
                                 : `+${positionInfo.slBufferPct.toFixed(1)}% above`}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {trailingStop && (
+                        <span
+                          className="inline-flex items-center gap-1 text-violet-700 dark:text-violet-300"
+                          title={`Peak since entry: ${formatInr(trailingStop.peakSinceEntry)} · Trailing stop ratchets up 5% below peak and never drops`}
+                        >
+                          <span>↗ 5% Trail SL:</span>
+                          <strong>{formatInr(trailingStop.currentTrailingSL)}</strong>
+                          {trailingStop.isOpen && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                trailingStop.breached
+                                  ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                                  : trailingStop.profitLocked
+                                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+                                    : "bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300"
+                              }`}
+                            >
+                              {trailingStop.breached
+                                ? "SL Hit"
+                                : trailingStop.profitLocked
+                                  ? `+${trailingStop.profitLockedPct.toFixed(1)}% locked`
+                                  : `+${trailingStop.bufferPct.toFixed(1)}% above`}
                             </span>
                           )}
                         </span>

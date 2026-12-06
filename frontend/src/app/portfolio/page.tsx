@@ -19,12 +19,14 @@ import { api } from "@/lib/api";
 import { formatInr, formatPct, getRsBadgeClass } from "@/lib/format";
 import {
   computePortfolioSummary,
+  computeTrailingStopMetrics,
   INITIAL_PORTFOLIO_DATA,
   LS_PORTFOLIO_KEY,
   notifyPortfolioUpdated,
   type LiveStockQuote,
   type PortfolioData,
   type PortfolioRiskSettings,
+  type TrailingStopResult,
   type TransactionAction,
 } from "@/lib/portfolio";
 import { PositionSizeCalculator } from "@/components/portfolio/PositionSizeCalculator";
@@ -44,6 +46,9 @@ export default function PortfolioPage() {
   const [tab, setTab] = useState<ActiveTab>("summary");
   const [portfolio, setPortfolio] = useState<PortfolioData>(INITIAL_PORTFOLIO_DATA);
   const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveStockQuote>>({});
+  const [stockSeriesBySymbol, setStockSeriesBySymbol] = useState<
+    Record<string, Array<{ date: string; close: number | null }>>
+  >({});
   const [storageMode, setStorageMode] = useState<"cloud" | "local" | "none" | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -114,6 +119,52 @@ export default function PortfolioPage() {
     () => computePortfolioSummary(portfolio, liveQuotes),
     [portfolio, liveQuotes]
   );
+
+  // Fetch 1Y daily price history once per portfolio symbol so we can compute exact Peak & 5% Trailing SL
+  useEffect(() => {
+    const symbols = Array.from(
+      new Set((portfolio.transactions || []).map((t) => t.symbol.trim().toUpperCase()).filter(Boolean))
+    );
+    const missing = symbols.filter((sym) => !stockSeriesBySymbol[sym]);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      missing.map(async (sym): Promise<[string, Array<{ date: string; close: number | null }>]> => {
+        try {
+          const detail = await api.getStockDetail(sym, "1Y");
+          return [sym, detail.series.map((b) => ({ date: b.date, close: b.close }))];
+        } catch {
+          return [sym, []];
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      setStockSeriesBySymbol((prev) => {
+        const next = { ...prev };
+        for (const [sym, ser] of entries) {
+          next[sym] = ser;
+        }
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [portfolio.transactions, stockSeriesBySymbol]);
+
+  const trailingStopBySymbol = useMemo(() => {
+    const out: Record<string, TrailingStopResult | null> = {};
+    for (const h of summary.holdings) {
+      const txs = (portfolio.transactions || []).filter(
+        (t) => t.symbol.trim().toUpperCase() === h.symbol
+      );
+      const ser = stockSeriesBySymbol[h.symbol] || [];
+      out[h.symbol] = computeTrailingStopMetrics(ser, txs, 5, h.currentPrice);
+    }
+    return out;
+  }, [summary.holdings, portfolio.transactions, stockSeriesBySymbol]);
 
   const allQuoteList = useMemo(() => Object.values(liveQuotes), [liveQuotes]);
 
@@ -454,6 +505,12 @@ export default function PortfolioPage() {
                     <th className="px-3.5 py-3">Investment</th>
                     <th className="px-2.5 py-3 text-right">Current Price</th>
                     <th className="px-2.5 py-3 text-right">{portfolio.riskSettings.maxRiskPerTradePct}% Stop Loss</th>
+                    <th
+                      className="px-2.5 py-3 text-right"
+                      title="5% Trailing Stop-Loss ratcheting up from peak closing price since entry"
+                    >
+                      5% Trail SL
+                    </th>
                     <th className="px-2.5 py-3 text-right">Shares</th>
                     <th className="px-2.5 py-3 text-right">Current Value</th>
                     <th className="px-2.5 py-3 text-right">Total Invested</th>
@@ -470,13 +527,13 @@ export default function PortfolioPage() {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {loading && summary.holdings.length === 0 ? (
                     <tr>
-                      <td colSpan={14} className="py-10 text-center text-slate-400">
+                      <td colSpan={15} className="py-10 text-center text-slate-400">
                         Loading portfolio &amp; live NSE prices...
                       </td>
                     </tr>
                   ) : summary.holdings.length === 0 ? (
                     <tr>
-                      <td colSpan={14} className="py-10 text-center text-slate-400">
+                      <td colSpan={15} className="py-10 text-center text-slate-400">
                         No holdings yet. Click &quot;Add Stock / Transaction&quot; above to record your first Buy!
                       </td>
                     </tr>
@@ -531,6 +588,49 @@ export default function PortfolioPage() {
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums text-rose-600 dark:text-rose-400">
                           {h.stopLoss2Pct !== null ? formatInr(h.stopLoss2Pct) : "—"}
+                        </td>
+                        <td
+                          className="whitespace-nowrap px-2.5 py-2.5 text-right tabular-nums"
+                          title={
+                            trailingStopBySymbol[h.symbol]
+                              ? `Peak since entry: ${formatInr(trailingStopBySymbol[h.symbol]!.peakSinceEntry)} · 5% below peak`
+                              : "5% Trailing Stop-Loss"
+                          }
+                        >
+                          {(() => {
+                            const tsl = trailingStopBySymbol[h.symbol];
+                            if (!tsl || h.sharesHeld <= 0) {
+                              return <span className="text-slate-400">—</span>;
+                            }
+                            return (
+                              <div className="flex flex-col items-end leading-tight">
+                                <span
+                                  className={`font-semibold ${
+                                    tsl.breached
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : "text-violet-700 dark:text-violet-300"
+                                  }`}
+                                >
+                                  {formatInr(tsl.currentTrailingSL)}
+                                </span>
+                                <span
+                                  className={`mt-0.5 rounded px-1 py-0.5 text-[9px] font-bold ${
+                                    tsl.breached
+                                      ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                                      : tsl.profitLocked
+                                        ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                        : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                                  }`}
+                                >
+                                  {tsl.breached
+                                    ? "SL Hit"
+                                    : tsl.profitLocked
+                                      ? `+${tsl.profitLockedPct.toFixed(1)}% locked`
+                                      : `+${tsl.bufferPct.toFixed(1)}% buf`}
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums">
                           {h.sharesHeld.toLocaleString("en-IN")}
@@ -652,6 +752,7 @@ export default function PortfolioPage() {
                           (Holdings: {summary.totals.holdingsCount})
                         </span>
                       </td>
+                      <td className="px-2.5 py-3" />
                       <td className="px-2.5 py-3" />
                       <td className="px-2.5 py-3" />
                       <td className="px-2.5 py-3 text-right tabular-nums">
