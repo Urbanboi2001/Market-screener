@@ -133,6 +133,25 @@ function TradeMarkerSvg({
   );
 }
 
+function StopLossMarkerSvg({ cx, cy }: CustomMarkerShapeProps) {
+  if (typeof cx !== "number" || typeof cy !== "number" || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return null;
+  }
+  return (
+    <g className="pointer-events-none">
+      {/* Outer halo */}
+      <circle cx={cx} cy={cy} r={7} fill="#f97316" fillOpacity={0.18} />
+      {/* Diamond stop-loss marker */}
+      <polygon
+        points={`${cx},${cy - 5} ${cx + 5},${cy} ${cx},${cy + 5} ${cx - 5},${cy}`}
+        fill="#ea580c"
+        stroke="#ffffff"
+        strokeWidth={1.6}
+      />
+    </g>
+  );
+}
+
 interface PriceTooltipPayloadItem {
   name?: string;
   value?: number | null;
@@ -200,6 +219,12 @@ function CustomPriceTooltip({ active, label, payload, tradesByDate }: PriceToolt
                   </span>
                   {snapped && <span>{formatShortDate(tx.date)}</span>}
                 </div>
+                {isBuy && (
+                  <div className="mt-0.5 flex items-center justify-between text-[10px] font-semibold text-orange-700 dark:text-orange-300">
+                    <span>◆ 5% Stop-Loss</span>
+                    <span className="tabular-nums">{formatInr(tx.price * 0.95)}</span>
+                  </div>
+                )}
                 {tx.notes && (
                   <div className="mt-0.5 truncate text-[10px] opacity-80">{tx.notes}</div>
                 )}
@@ -304,7 +329,10 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
     }
     const sharesHeld = Math.max(0, totalBoughtShares - totalSoldShares);
     const avgBuyPrice = totalBoughtShares > 0 ? totalBoughtAmt / totalBoughtShares : 0;
+    const stopLoss5Pct = avgBuyPrice > 0 ? avgBuyPrice * 0.95 : 0;
     const currentPrice = data?.summary?.close ?? avgBuyPrice;
+    const slBreached = stopLoss5Pct > 0 && currentPrice <= stopLoss5Pct;
+    const slBufferPct = stopLoss5Pct > 0 ? ((currentPrice - stopLoss5Pct) / stopLoss5Pct) * 100 : 0;
     const realizedPL = totalSoldShares > 0 ? totalSoldAmt - totalSoldShares * avgBuyPrice : 0;
     const unrealizedPL = sharesHeld > 0 ? sharesHeld * (currentPrice - avgBuyPrice) : 0;
     const netPL = realizedPL + unrealizedPL;
@@ -312,6 +340,9 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
     return {
       sharesHeld,
       avgBuyPrice,
+      stopLoss5Pct,
+      slBreached,
+      slBufferPct,
       totalBoughtShares,
       totalSoldShares,
       realizedPL,
@@ -369,10 +400,19 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
       for (const m of plottedMarkers) {
         if (m.tx.price < minVal) minVal = m.tx.price;
         if (m.tx.price > maxVal) maxVal = m.tx.price;
+        if (m.tx.action === "Buy") {
+          const buySl = m.tx.price * 0.95;
+          if (buySl < minVal) minVal = buySl;
+        }
       }
-      if (positionInfo && positionInfo.sharesHeld > 0 && positionInfo.avgBuyPrice > 0) {
-        if (positionInfo.avgBuyPrice < minVal) minVal = positionInfo.avgBuyPrice;
-        if (positionInfo.avgBuyPrice > maxVal) maxVal = positionInfo.avgBuyPrice;
+      if (positionInfo && positionInfo.avgBuyPrice > 0) {
+        if (positionInfo.sharesHeld > 0) {
+          if (positionInfo.avgBuyPrice < minVal) minVal = positionInfo.avgBuyPrice;
+          if (positionInfo.avgBuyPrice > maxVal) maxVal = positionInfo.avgBuyPrice;
+        }
+        if (positionInfo.stopLoss5Pct > 0 && positionInfo.stopLoss5Pct < minVal) {
+          minVal = positionInfo.stopLoss5Pct;
+        }
       }
     }
     if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return ["auto", "auto"];
@@ -573,6 +613,9 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                         <span className="flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
                           ▲ IN (Buy)
                         </span>
+                        <span className="flex items-center gap-1 font-medium text-orange-600 dark:text-orange-400">
+                          ◆ 5% SL
+                        </span>
                         <span className="flex items-center gap-1 font-medium text-rose-600 dark:text-rose-400">
                           ▼ OUT (Sell)
                         </span>
@@ -656,6 +699,24 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                           />
                         )}
 
+                      {/* 5% Stop-Loss horizontal reference line from entry */}
+                      {showTrades && positionInfo && positionInfo.stopLoss5Pct > 0 && (
+                        <ReferenceLine
+                          y={positionInfo.stopLoss5Pct}
+                          stroke="#ea580c"
+                          strokeWidth={1.5}
+                          strokeDasharray="4 4"
+                          strokeOpacity={positionInfo.sharesHeld > 0 ? 0.85 : 0.45}
+                          label={{
+                            value: `5% SL ${formatInr(positionInfo.stopLoss5Pct)}`,
+                            position: "insideBottomLeft",
+                            fill: "#ea580c",
+                            fontSize: 10,
+                            fontWeight: 700,
+                          }}
+                        />
+                      )}
+
                       {/* Vertical subtle guide lines on entry/exit dates */}
                       {showTrades &&
                         plottedMarkers.map((m) => (
@@ -708,6 +769,23 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                             )}
                           />
                         ))}
+
+                      {/* 5% Stop-Loss diamond markers plotted 5% below each Buy entry */}
+                      {showTrades &&
+                        plottedMarkers
+                          .filter((m) => m.tx.action === "Buy")
+                          .map((m) => (
+                            <ReferenceDot
+                              key={`sl5-${m.tx.id}`}
+                              x={m.chartDate}
+                              y={Number((m.tx.price * 0.95).toFixed(2))}
+                              r={5}
+                              ifOverflow="extendDomain"
+                              shape={(props: CustomMarkerShapeProps) => (
+                                <StopLossMarkerSvg cx={props.cx} cy={props.cy} />
+                              )}
+                            />
+                          ))}
                     </ComposedChart>
                   </ResponsiveContainer>
                 </div>
@@ -730,6 +808,25 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                           {formatInr(positionInfo.avgBuyPrice)}
                         </strong>
                       </span>
+                      {positionInfo.stopLoss5Pct > 0 && (
+                        <span className="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400">
+                          <span>◆ 5% SL:</span>
+                          <strong>{formatInr(positionInfo.stopLoss5Pct)}</strong>
+                          {positionInfo.sharesHeld > 0 && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                positionInfo.slBreached
+                                  ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                                  : "bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300"
+                              }`}
+                            >
+                              {positionInfo.slBreached
+                                ? "Below SL"
+                                : `+${positionInfo.slBufferPct.toFixed(1)}% above`}
+                            </span>
+                          )}
+                        </span>
+                      )}
                       <span
                         className={`font-semibold ${
                           positionInfo.netPL >= 0
