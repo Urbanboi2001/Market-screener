@@ -8,6 +8,7 @@ import type {
   TodaysActionResponse,
   Watchlist,
 } from "./types";
+import type { LiveStockQuote } from "./portfolio";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 export const IS_STATIC_MODE = process.env.NEXT_PUBLIC_DATA_MODE === "static";
@@ -408,6 +409,41 @@ export const api = {
         market_cap_cr: number | null;
       }>;
     }>(`/api/stocks/search?q=${encodeURIComponent(q)}`);
+  },
+
+  getLiveQuotesMap: async (): Promise<Record<string, LiveStockQuote>> => {
+    const out: Record<string, LiveStockQuote> = {};
+    if (IS_STATIC_MODE) {
+      const raw = await fetchStaticJson<StaticScreenerFile>("/data/screener.json");
+      for (const it of raw.items) {
+        if (it.groww_slug && !growwSlugMap[it.symbol]) {
+          growwSlugMap[it.symbol] = it.groww_slug;
+        }
+        out[it.symbol] = {
+          symbol: it.symbol,
+          company_name: it.company_name,
+          close: it.close,
+          rs_rating: it.rs_rating,
+          mansfield_rs: it.mansfield_rs,
+          pe_ratio: it.pe_ratio ?? null,
+          industry: it.industry,
+        };
+      }
+      return out;
+    }
+    const res = await fetchJson<ScreenerResponse>(`/api/screener?universe=ALL_NSE&limit=3000`);
+    for (const it of res.items) {
+      out[it.symbol] = {
+        symbol: it.symbol,
+        company_name: it.company_name,
+        close: it.close,
+        rs_rating: it.rs_rating,
+        mansfield_rs: it.mansfield_rs,
+        pe_ratio: it.pe_ratio ?? null,
+        industry: it.industry,
+      };
+    }
+    return out;
   },
 
   getStockDetail: async (symbol: string, range = "1Y"): Promise<StockDetailResponse> => {

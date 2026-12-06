@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   Bookmark,
+  Briefcase,
   Building2,
   Filter,
   Moon,
@@ -21,6 +22,7 @@ import { useStockDrawer } from "@/components/stock/StockDrawerContext";
 const NAV_ITEMS = [
   { href: "/", label: "Home", icon: Activity },
   { href: "/screener", label: "Screener", icon: Filter },
+  { href: "/portfolio", label: "Portfolio", icon: Briefcase },
   { href: "/watchlists", label: "Watchlists", icon: Bookmark },
   { href: "/industries", label: "Industries", icon: Building2 },
 ];
@@ -212,6 +214,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
             <Link href="/screener" className="rounded px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300">
               Screener
+            </Link>
+            <Link href="/portfolio" className="rounded px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+              Portfolio
             </Link>
             <Link href="/industries" className="rounded px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300">
               Industries

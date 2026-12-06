@@ -1,0 +1,141 @@
+import { NextRequest, NextResponse } from "next/server";
+import { readStoreKey, writeStoreKey } from "@/lib/cloudStore";
+import {
+  DEFAULT_RISK_SETTINGS,
+  INITIAL_PORTFOLIO_DATA,
+  type PortfolioData,
+  type PortfolioTransaction,
+} from "@/lib/portfolio";
+
+export const dynamic = "force-dynamic";
+
+const PORTFOLIO_KEY = "marketpulse:portfolio:v1";
+
+function normalizePortfolio(raw: unknown): PortfolioData {
+  if (!raw || typeof raw !== "object") {
+    return INITIAL_PORTFOLIO_DATA;
+  }
+  const obj = raw as Partial<PortfolioData>;
+  return {
+    transactions: Array.isArray(obj.transactions) ? obj.transactions : INITIAL_PORTFOLIO_DATA.transactions,
+    manualPrices:
+      obj.manualPrices && typeof obj.manualPrices === "object"
+        ? obj.manualPrices
+        : INITIAL_PORTFOLIO_DATA.manualPrices,
+    riskSettings: {
+      ...DEFAULT_RISK_SETTINGS,
+      ...(obj.riskSettings && typeof obj.riskSettings === "object" ? obj.riskSettings : {}),
+    },
+  };
+}
+
+export async function GET() {
+  const { storage, value } = await readStoreKey<PortfolioData | null>(PORTFOLIO_KEY, null);
+  const portfolio = value ? normalizePortfolio(value) : INITIAL_PORTFOLIO_DATA;
+  return NextResponse.json({
+    storage,
+    seeded: value === null,
+    portfolio,
+  });
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { value: existing } = await readStoreKey<PortfolioData | null>(PORTFOLIO_KEY, null);
+    const current = existing ? normalizePortfolio(existing) : normalizePortfolio(INITIAL_PORTFOLIO_DATA);
+
+    const action = String(body?.action || "replace");
+
+    if (action === "add_transaction") {
+      const symbol = String(body?.symbol || "").trim().toUpperCase();
+      const name = String(body?.name || symbol).trim();
+      const txAction = body?.txAction === "Sell" ? "Sell" : "Buy";
+      const shares = Number(body?.shares);
+      const price = Number(body?.price);
+      const date = String(body?.date || new Date().toISOString().slice(0, 10));
+      const notes = body?.notes ? String(body.notes).trim() : undefined;
+
+      if (!symbol || !Number.isFinite(shares) || shares <= 0 || !Number.isFinite(price) || price <= 0) {
+        return NextResponse.json({ error: "Valid symbol, shares (>0), and price (>0) are required" }, { status: 400 });
+      }
+
+      const newTx: PortfolioTransaction = {
+        id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        symbol,
+        name,
+        date,
+        action: txAction,
+        shares,
+        price,
+        ...(notes ? { notes } : {}),
+      };
+
+      const next: PortfolioData = {
+        ...current,
+        transactions: [...current.transactions, newTx],
+        manualPrices: {
+          ...current.manualPrices,
+          [symbol]: current.manualPrices[symbol] || price,
+        },
+      };
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
+      return NextResponse.json({ storage, ok, transaction: newTx, portfolio: next });
+    }
+
+    if (action === "delete_transaction") {
+      const id = String(body?.id || "");
+      const next: PortfolioData = {
+        ...current,
+        transactions: current.transactions.filter((t) => t.id !== id),
+      };
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
+      return NextResponse.json({ storage, ok, portfolio: next });
+    }
+
+    if (action === "update_risk_settings") {
+      const next: PortfolioData = {
+        ...current,
+        riskSettings: {
+          ...current.riskSettings,
+          ...(body?.riskSettings || {}),
+        },
+      };
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
+      return NextResponse.json({ storage, ok, portfolio: next });
+    }
+
+    if (action === "update_manual_price") {
+      const symbol = String(body?.symbol || "").trim().toUpperCase();
+      const price = Number(body?.price);
+      if (!symbol || !Number.isFinite(price) || price <= 0) {
+        return NextResponse.json({ error: "Valid symbol and price required" }, { status: 400 });
+      }
+      const next: PortfolioData = {
+        ...current,
+        manualPrices: { ...current.manualPrices, [symbol]: price },
+      };
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
+      return NextResponse.json({ storage, ok, portfolio: next });
+    }
+
+    if (action === "reset_seed") {
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, INITIAL_PORTFOLIO_DATA);
+      return NextResponse.json({ storage, ok, portfolio: INITIAL_PORTFOLIO_DATA });
+    }
+
+    if (action === "replace" && body?.portfolio) {
+      const next = normalizePortfolio(body.portfolio);
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
+      return NextResponse.json({ storage, ok, portfolio: next });
+    }
+
+    return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to update portfolio" },
+      { status: 500 }
+    );
+  }
+}
+
