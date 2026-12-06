@@ -77,13 +77,14 @@ function TradeMarkerSvg({
   const isBuy = marker.tx.action === "Buy";
   const color = isBuy ? "#059669" : "#e11d48";
   const badgeText = `${isBuy ? "IN" : "OUT"} ${formatCompactPrice(marker.tx.price)}`;
-  const pillWidth = Math.max(54, badgeText.length * 6.2 + 12);
+  const pillWidth = Math.max(58, badgeText.length * 6.3 + 12);
   const pillHeight = 17;
-  const stackShift = marker.stackIndex * 20;
+  const stackShift = marker.stackIndex * 22;
 
-  // Buy arrow points UP from below the price dot; Sell arrow points DOWN from above the price dot
-  const arrowY = isBuy ? cy + 9 + stackShift : cy - 9 - stackShift;
-  const pillY = isBuy ? cy + 16 + stackShift : cy - 16 - pillHeight - stackShift;
+  // Place Buy (IN) pill ABOVE the entry dot so the 5% SL diamond below never collides with it;
+  // place Sell (OUT) pill BELOW the exit dot.
+  const arrowY = isBuy ? cy - 10 - stackShift : cy + 10 + stackShift;
+  const pillY = isBuy ? cy - 16 - pillHeight - stackShift : cy + 16 + stackShift;
 
   return (
     <g className="pointer-events-none">
@@ -91,17 +92,17 @@ function TradeMarkerSvg({
       <circle cx={cx} cy={cy} r={7.5} fill={color} fillOpacity={0.18} />
       {/* Exact execution point dot */}
       <circle cx={cx} cy={cy} r={4.2} fill={color} stroke="#ffffff" strokeWidth={1.8} />
-      {/* Directional triangle */}
+      {/* Directional pointer triangle towards execution dot */}
       {isBuy ? (
         <polygon
-          points={`${cx},${arrowY - 4} ${cx - 5},${arrowY + 4} ${cx + 5},${arrowY + 4}`}
+          points={`${cx},${arrowY + 4} ${cx - 4.5},${arrowY - 3.5} ${cx + 4.5},${arrowY - 3.5}`}
           fill={color}
           stroke="#ffffff"
           strokeWidth={1}
         />
       ) : (
         <polygon
-          points={`${cx},${arrowY + 4} ${cx - 5},${arrowY - 4} ${cx + 5},${arrowY - 4}`}
+          points={`${cx},${arrowY - 4} ${cx - 4.5},${arrowY + 3.5} ${cx + 4.5},${arrowY + 3.5}`}
           fill={color}
           stroke="#ffffff"
           strokeWidth={1}
@@ -128,6 +129,53 @@ function TradeMarkerSvg({
         fontFamily="ui-sans-serif, system-ui, sans-serif"
       >
         {badgeText}
+      </text>
+    </g>
+  );
+}
+
+interface RefLineLabelProps {
+  viewBox?: { x?: number; y?: number; width?: number; height?: number };
+  text: string;
+  color: string;
+  bgColor: string;
+  borderColor: string;
+  placement: "above" | "below";
+}
+
+function RefLineTag({ viewBox, text, color, bgColor, borderColor, placement }: RefLineLabelProps) {
+  const x = viewBox?.x;
+  const y = viewBox?.y;
+  if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) {
+    return null;
+  }
+  const height = 16;
+  const width = Math.max(78, text.length * 6.0 + 12);
+  const tagX = x + 6;
+  const tagY = placement === "above" ? y - height - 3 : y + 4;
+
+  return (
+    <g className="pointer-events-none">
+      <rect
+        x={tagX}
+        y={tagY}
+        width={width}
+        height={height}
+        rx={4}
+        fill={bgColor}
+        fillOpacity={0.94}
+        stroke={borderColor}
+        strokeWidth={1}
+      />
+      <text
+        x={tagX + 6}
+        y={tagY + 11.2}
+        fill={color}
+        fontSize={9.8}
+        fontWeight={700}
+        fontFamily="ui-sans-serif, system-ui, sans-serif"
+      >
+        {text}
       </text>
     </g>
   );
@@ -688,14 +736,17 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                             y={positionInfo.avgBuyPrice}
                             stroke="#059669"
                             strokeDasharray="5 4"
-                            strokeOpacity={0.65}
-                            label={{
-                              value: `Avg Buy ${formatInr(positionInfo.avgBuyPrice)}`,
-                              position: "insideTopLeft",
-                              fill: "#059669",
-                              fontSize: 10,
-                              fontWeight: 600,
-                            }}
+                            strokeOpacity={0.7}
+                            label={(props: { viewBox?: { x?: number; y?: number; width?: number; height?: number } }) => (
+                              <RefLineTag
+                                viewBox={props.viewBox}
+                                text={`Avg Buy ${formatInr(positionInfo.avgBuyPrice)}`}
+                                color="#047857"
+                                bgColor="#ecfdf5"
+                                borderColor="#a7f3d0"
+                                placement="above"
+                              />
+                            )}
                           />
                         )}
 
@@ -707,13 +758,16 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                           strokeWidth={1.5}
                           strokeDasharray="4 4"
                           strokeOpacity={positionInfo.sharesHeld > 0 ? 0.85 : 0.45}
-                          label={{
-                            value: `5% SL ${formatInr(positionInfo.stopLoss5Pct)}`,
-                            position: "insideBottomLeft",
-                            fill: "#ea580c",
-                            fontSize: 10,
-                            fontWeight: 700,
-                          }}
+                          label={(props: { viewBox?: { x?: number; y?: number; width?: number; height?: number } }) => (
+                            <RefLineTag
+                              viewBox={props.viewBox}
+                              text={`5% SL ${formatInr(positionInfo.stopLoss5Pct)}`}
+                              color="#c2410c"
+                              bgColor="#fff7ed"
+                              borderColor="#fed7aa"
+                              placement="below"
+                            />
+                          )}
                         />
                       )}
 
