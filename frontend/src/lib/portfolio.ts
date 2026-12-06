@@ -378,3 +378,71 @@ export function computePortfolioSummary(
   };
 }
 
+export const LS_PORTFOLIO_KEY = "marketpulse_nse_portfolio_v1";
+export const PORTFOLIO_UPDATED_EVENT = "marketpulse:portfolio-updated";
+
+export function notifyPortfolioUpdated(data?: PortfolioData): void {
+  if (typeof window === "undefined") return;
+  if (data) {
+    try {
+      window.localStorage.setItem(LS_PORTFOLIO_KEY, JSON.stringify(data));
+    } catch {
+      // ignore
+    }
+  }
+  window.dispatchEvent(new Event(PORTFOLIO_UPDATED_EVENT));
+}
+
+export async function fetchPortfolioData(): Promise<PortfolioData> {
+  let localFallback: PortfolioData | null = null;
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(LS_PORTFOLIO_KEY);
+      if (raw) localFallback = JSON.parse(raw) as PortfolioData;
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const res = await fetch("/api/portfolio", { cache: "no-store" });
+    if (res.ok) {
+      const json = (await res.json()) as { storage?: string; portfolio?: PortfolioData };
+      if (json.portfolio) {
+        if (json.storage === "none" && localFallback) {
+          return localFallback;
+        }
+        return json.portfolio;
+      }
+    }
+  } catch {
+    // fallback to localStorage / seed
+  }
+  return localFallback || INITIAL_PORTFOLIO_DATA;
+}
+
+/**
+ * Maps a YYYY-MM-DD trade date to the matching (or nearest next) trading bar
+ * within the visible chart series. Returns null if the trade falls outside the range.
+ */
+export function snapTradeDateToSeries(txDate: string, seriesDates: string[]): string | null {
+  if (!txDate || seriesDates.length === 0) return null;
+  const first = seriesDates[0];
+  const last = seriesDates[seriesDates.length - 1];
+  if (txDate < first) return null;
+
+  if (txDate > last) {
+    const diffDays =
+      (new Date(`${txDate}T00:00:00Z`).getTime() - new Date(`${last}T00:00:00Z`).getTime()) /
+      86_400_000;
+    // If trade was entered today (before EOD sync), pin to latest available EOD bar
+    if (diffDays <= 5) return last;
+    return null;
+  }
+
+  for (const d of seriesDates) {
+    if (d === txDate) return d;
+    if (d > txDate) return d;
+  }
+  return last;
+}
+

@@ -10,6 +10,7 @@ import {
   CloudOff,
   ExternalLink,
   History,
+  LineChart,
   Plus,
   Trash2,
   X,
@@ -19,6 +20,8 @@ import { formatInr, formatPct, getRsBadgeClass } from "@/lib/format";
 import {
   computePortfolioSummary,
   INITIAL_PORTFOLIO_DATA,
+  LS_PORTFOLIO_KEY,
+  notifyPortfolioUpdated,
   type LiveStockQuote,
   type PortfolioData,
   type PortfolioRiskSettings,
@@ -26,8 +29,6 @@ import {
 } from "@/lib/portfolio";
 import { PositionSizeCalculator } from "@/components/portfolio/PositionSizeCalculator";
 import { useStockDrawer } from "@/components/stock/StockDrawerContext";
-
-const LS_PORTFOLIO_KEY = "marketpulse_nse_portfolio_v1";
 
 type ActiveTab = "summary" | "transactions" | "sizing";
 
@@ -64,11 +65,7 @@ export default function PortfolioPage() {
   const [ledgerActionFilter, setLedgerActionFilter] = useState<"ALL" | "Buy" | "Sell">("ALL");
 
   const saveLocalBackup = (next: PortfolioData) => {
-    try {
-      window.localStorage.setItem(LS_PORTFOLIO_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
+    notifyPortfolioUpdated(next);
   };
 
   const loadAll = useCallback(async () => {
@@ -487,7 +484,7 @@ export default function PortfolioPage() {
                     summary.holdings.map((h) => (
                       <tr
                         key={h.symbol}
-                        onClick={() => openStock(h.symbol)}
+                        onClick={() => openStock(h.symbol, { range: "3M" })}
                         className="cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/60"
                       >
                         <td className="px-3.5 py-2.5">
@@ -601,6 +598,15 @@ export default function PortfolioPage() {
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5 text-right">
                           <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => openStock(h.symbol, { range: "3M" })}
+                              title={`Open ${h.symbol} chart with Buy/Sell entry & exit markers`}
+                              className="inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-1 text-[10px] font-bold text-[#1e3a8a] hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                            >
+                              <LineChart className="h-3 w-3" />
+                              Chart
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -858,11 +864,13 @@ export default function PortfolioPage() {
                         <td className="px-3 py-2.5">
                           <button
                             type="button"
-                            onClick={() => openStock(tx.symbol)}
-                            className="text-left hover:underline"
+                            onClick={() => openStock(tx.symbol, { range: "3M" })}
+                            title={`View ${tx.symbol} chart with entry & exit markers`}
+                            className="inline-flex items-center gap-1.5 text-left hover:underline"
                           >
+                            <LineChart className="h-3.5 w-3.5 text-[#1e3a8a] dark:text-blue-400" />
                             <span className="font-bold text-[#1e3a8a] dark:text-blue-400">{tx.symbol}</span>
-                            <span className="ml-1.5 text-slate-500">{tx.name}</span>
+                            <span className="text-slate-500">{tx.name}</span>
                           </button>
                         </td>
                         <td className="px-3 py-2.5">

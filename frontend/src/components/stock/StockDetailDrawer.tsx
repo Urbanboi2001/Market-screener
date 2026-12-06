@@ -1,33 +1,245 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Area,
   CartesianGrid,
   ComposedChart,
   Line,
+  ReferenceDot,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { ExternalLink, Star, TrendingDown, TrendingUp, X } from "lucide-react";
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  Briefcase,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Star,
+  TrendingDown,
+  TrendingUp,
+  X,
+} from "lucide-react";
 import { api, IS_STATIC_MODE } from "@/lib/api";
-import { formatCrores, formatFullDate, formatInr, formatPct, formatShortDate, getRsBadgeClass } from "@/lib/format";
+import {
+  formatCrores,
+  formatFullDate,
+  formatInr,
+  formatPct,
+  formatShortDate,
+  getRsBadgeClass,
+} from "@/lib/format";
+import {
+  fetchPortfolioData,
+  PORTFOLIO_UPDATED_EVENT,
+  snapTradeDateToSeries,
+  type PortfolioTransaction,
+} from "@/lib/portfolio";
 import type { StockDetailResponse } from "@/lib/types";
+import type { StockChartRange } from "@/components/stock/StockDrawerContext";
 
 interface Props {
   symbol: string;
+  initialRange?: StockChartRange;
   onClose: () => void;
 }
 
-export function StockDetailDrawer({ symbol, onClose }: Props) {
-  const [range, setRange] = useState<"3M" | "6M" | "1Y" | "2Y">("1Y");
+interface PlottedTradeMarker {
+  tx: PortfolioTransaction;
+  chartDate: string;
+  snapped: boolean;
+  stackIndex: number;
+}
+
+function formatCompactPrice(val: number): string {
+  if (val >= 1000) return `₹${Math.round(val).toLocaleString("en-IN")}`;
+  return `₹${val.toFixed(1)}`;
+}
+
+interface CustomMarkerShapeProps {
+  cx?: number;
+  cy?: number;
+}
+
+function TradeMarkerSvg({
+  cx,
+  cy,
+  marker,
+}: CustomMarkerShapeProps & { marker: PlottedTradeMarker }) {
+  if (typeof cx !== "number" || typeof cy !== "number" || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return null;
+  }
+  const isBuy = marker.tx.action === "Buy";
+  const color = isBuy ? "#059669" : "#e11d48";
+  const badgeText = `${isBuy ? "IN" : "OUT"} ${formatCompactPrice(marker.tx.price)}`;
+  const pillWidth = Math.max(54, badgeText.length * 6.2 + 12);
+  const pillHeight = 17;
+  const stackShift = marker.stackIndex * 20;
+
+  // Buy arrow points UP from below the price dot; Sell arrow points DOWN from above the price dot
+  const arrowY = isBuy ? cy + 9 + stackShift : cy - 9 - stackShift;
+  const pillY = isBuy ? cy + 16 + stackShift : cy - 16 - pillHeight - stackShift;
+
+  return (
+    <g className="pointer-events-none">
+      {/* Outer halo */}
+      <circle cx={cx} cy={cy} r={7.5} fill={color} fillOpacity={0.18} />
+      {/* Exact execution point dot */}
+      <circle cx={cx} cy={cy} r={4.2} fill={color} stroke="#ffffff" strokeWidth={1.8} />
+      {/* Directional triangle */}
+      {isBuy ? (
+        <polygon
+          points={`${cx},${arrowY - 4} ${cx - 5},${arrowY + 4} ${cx + 5},${arrowY + 4}`}
+          fill={color}
+          stroke="#ffffff"
+          strokeWidth={1}
+        />
+      ) : (
+        <polygon
+          points={`${cx},${arrowY + 4} ${cx - 5},${arrowY - 4} ${cx + 5},${arrowY - 4}`}
+          fill={color}
+          stroke="#ffffff"
+          strokeWidth={1}
+        />
+      )}
+      {/* Pill label */}
+      <rect
+        x={cx - pillWidth / 2}
+        y={pillY}
+        width={pillWidth}
+        height={pillHeight}
+        rx={4}
+        fill={color}
+        stroke="#ffffff"
+        strokeWidth={1}
+      />
+      <text
+        x={cx}
+        y={pillY + 11.8}
+        textAnchor="middle"
+        fill="#ffffff"
+        fontSize={9.5}
+        fontWeight={700}
+        fontFamily="ui-sans-serif, system-ui, sans-serif"
+      >
+        {badgeText}
+      </text>
+    </g>
+  );
+}
+
+interface PriceTooltipPayloadItem {
+  name?: string;
+  value?: number | null;
+  color?: string;
+  dataKey?: string;
+}
+
+interface PriceTooltipProps {
+  active?: boolean;
+  label?: string;
+  payload?: PriceTooltipPayloadItem[];
+  tradesByDate: Map<string, PlottedTradeMarker[]>;
+}
+
+function CustomPriceTooltip({ active, label, payload, tradesByDate }: PriceTooltipProps) {
+  if (!active || !label || !payload || payload.length === 0) return null;
+  const dateStr = String(label);
+  const trades = tradesByDate.get(dateStr) || [];
+
+  return (
+    <div className="min-w-[190px] rounded-lg border border-slate-200 bg-white/95 p-2.5 text-xs shadow-lg backdrop-blur dark:border-slate-700 dark:bg-slate-900/95">
+      <div className="mb-1.5 font-semibold text-slate-800 dark:text-slate-100">
+        {formatFullDate(dateStr)}
+      </div>
+      <div className="space-y-1">
+        {payload.map((entry, idx) => {
+          if (entry.value === null || entry.value === undefined) return null;
+          return (
+            <div key={idx} className="flex items-center justify-between gap-4">
+              <span className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: entry.color || "#1e3a8a" }}
+                />
+                {entry.name}
+              </span>
+              <span className="font-semibold tabular-nums text-slate-900 dark:text-white">
+                {formatInr(Number(entry.value))}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      {trades.length > 0 && (
+        <div className="mt-2 space-y-1.5 border-t border-slate-200 pt-2 dark:border-slate-700">
+          {trades.map(({ tx, snapped }) => {
+            const isBuy = tx.action === "Buy";
+            return (
+              <div
+                key={tx.id}
+                className={`rounded-md px-2 py-1.5 ${
+                  isBuy
+                    ? "bg-emerald-50 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200"
+                    : "bg-rose-50 text-rose-900 dark:bg-rose-950/60 dark:text-rose-200"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 font-bold">
+                  <span>{isBuy ? "▲ GOT IN (BUY)" : "▼ GOT OUT (SELL)"}</span>
+                  <span className="tabular-nums">{formatInr(tx.price)}</span>
+                </div>
+                <div className="mt-0.5 flex items-center justify-between text-[11px] opacity-90">
+                  <span>
+                    {tx.shares} sh · {formatInr(tx.shares * tx.price)}
+                  </span>
+                  {snapped && <span>{formatShortDate(tx.date)}</span>}
+                </div>
+                {tx.notes && (
+                  <div className="mt-0.5 truncate text-[10px] opacity-80">{tx.notes}</div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
+  const [range, setRange] = useState<StockChartRange>(initialRange || "1Y");
   const [data, setData] = useState<StockDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inWatchlist, setInWatchlist] = useState(false);
+  const [stockTransactions, setStockTransactions] = useState<PortfolioTransaction[]>([]);
+  const [showTrades, setShowTrades] = useState(true);
+
+  useEffect(() => {
+    setRange(initialRange || "1Y");
+  }, [symbol, initialRange]);
+
+  const loadPortfolioTrades = useCallback(async () => {
+    const port = await fetchPortfolioData();
+    const sym = symbol.toUpperCase();
+    const txs = (port.transactions || [])
+      .filter((t) => t.symbol.trim().toUpperCase() === sym)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    setStockTransactions(txs);
+  }, [symbol]);
+
+  useEffect(() => {
+    loadPortfolioTrades();
+    const onUpdated = () => loadPortfolioTrades();
+    window.addEventListener(PORTFOLIO_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(PORTFOLIO_UPDATED_EVENT, onUpdated);
+  }, [loadPortfolioTrades]);
 
   useEffect(() => {
     let active = true;
@@ -74,10 +286,114 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
     }
   };
 
+  // Compute holding summary (avg buy price, shares held, net P/L) for this symbol
+  const positionInfo = useMemo(() => {
+    if (stockTransactions.length === 0) return null;
+    let totalBoughtShares = 0;
+    let totalBoughtAmt = 0;
+    let totalSoldShares = 0;
+    let totalSoldAmt = 0;
+    for (const tx of stockTransactions) {
+      if (tx.action === "Buy") {
+        totalBoughtShares += tx.shares;
+        totalBoughtAmt += tx.shares * tx.price;
+      } else {
+        totalSoldShares += tx.shares;
+        totalSoldAmt += tx.shares * tx.price;
+      }
+    }
+    const sharesHeld = Math.max(0, totalBoughtShares - totalSoldShares);
+    const avgBuyPrice = totalBoughtShares > 0 ? totalBoughtAmt / totalBoughtShares : 0;
+    const currentPrice = data?.summary?.close ?? avgBuyPrice;
+    const realizedPL = totalSoldShares > 0 ? totalSoldAmt - totalSoldShares * avgBuyPrice : 0;
+    const unrealizedPL = sharesHeld > 0 ? sharesHeld * (currentPrice - avgBuyPrice) : 0;
+    const netPL = realizedPL + unrealizedPL;
+    const returnPct = totalBoughtAmt > 0 ? (netPL / totalBoughtAmt) * 100 : 0;
+    return {
+      sharesHeld,
+      avgBuyPrice,
+      totalBoughtShares,
+      totalSoldShares,
+      realizedPL,
+      unrealizedPL,
+      netPL,
+      returnPct,
+    };
+  }, [stockTransactions, data?.summary?.close]);
+
+  // Map trades onto visible chart series dates
+  const { plottedMarkers, hiddenTradesCount, tradesByDate } = useMemo(() => {
+    const seriesDates = (data?.series || []).map((b) => b.date);
+    const markers: PlottedTradeMarker[] = [];
+    const byDate = new Map<string, PlottedTradeMarker[]>();
+    let hidden = 0;
+
+    for (const tx of stockTransactions) {
+      const snappedDate = snapTradeDateToSeries(tx.date, seriesDates);
+      if (!snappedDate) {
+        hidden += 1;
+        continue;
+      }
+      const existingOnDate = byDate.get(snappedDate) || [];
+      const sameSideCount = existingOnDate.filter((m) => m.tx.action === tx.action).length;
+      const m: PlottedTradeMarker = {
+        tx,
+        chartDate: snappedDate,
+        snapped: snappedDate !== tx.date,
+        stackIndex: sameSideCount,
+      };
+      markers.push(m);
+      existingOnDate.push(m);
+      byDate.set(snappedDate, existingOnDate);
+    }
+
+    return { plottedMarkers: markers, hiddenTradesCount: hidden, tradesByDate: byDate };
+  }, [data?.series, stockTransactions]);
+
+  // Compute padded Y-axis domain so Buy/Sell markers & pill labels never get clipped
+  const yDomain = useMemo<[number, number] | ["auto", "auto"]>(() => {
+    const series = data?.series || [];
+    if (series.length === 0) return ["auto", "auto"];
+
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    for (const b of series) {
+      for (const v of [b.close, b.dma_50, b.dma_200]) {
+        if (typeof v === "number" && Number.isFinite(v)) {
+          if (v < minVal) minVal = v;
+          if (v > maxVal) maxVal = v;
+        }
+      }
+    }
+    if (showTrades) {
+      for (const m of plottedMarkers) {
+        if (m.tx.price < minVal) minVal = m.tx.price;
+        if (m.tx.price > maxVal) maxVal = m.tx.price;
+      }
+      if (positionInfo && positionInfo.sharesHeld > 0 && positionInfo.avgBuyPrice > 0) {
+        if (positionInfo.avgBuyPrice < minVal) minVal = positionInfo.avgBuyPrice;
+        if (positionInfo.avgBuyPrice > maxVal) maxVal = positionInfo.avgBuyPrice;
+      }
+    }
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return ["auto", "auto"];
+
+    const span = Math.max(maxVal - minVal, maxVal * 0.04, 1);
+    const padRatio = showTrades && plottedMarkers.length > 0 ? 0.16 : 0.06;
+    const lower = Math.max(0, minVal - span * padRatio);
+    const upper = maxVal + span * padRatio;
+    return [Number(lower.toFixed(2)), Number(upper.toFixed(2))];
+  }, [data?.series, plottedMarkers, positionInfo, showTrades]);
+
   const s = data?.summary;
+  const rangeOptions: StockChartRange[] = IS_STATIC_MODE
+    ? ["1M", "3M", "6M", "1Y"]
+    : ["1M", "3M", "6M", "1Y", "2Y"];
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-[1px]" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-[1px]"
+      onClick={onClose}
+    >
       <div
         className="flex h-full w-full max-w-2xl flex-col overflow-y-auto border-l border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
@@ -85,11 +401,23 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
         {/* Header */}
         <div className="sticky top-0 z-10 flex items-start justify-between border-b border-slate-200 bg-white/95 px-6 py-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
           <div>
-            <div className="flex items-center gap-2.5">
-              <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">{symbol}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                {symbol}
+              </h2>
               {s?.rs_rating !== undefined && s?.rs_rating !== null && (
-                <span className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${getRsBadgeClass(s.rs_rating)}`}>
+                <span
+                  className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${getRsBadgeClass(s.rs_rating)}`}
+                >
                   RS {s.rs_rating}
+                </span>
+              )}
+              {positionInfo && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  <Briefcase className="h-3 w-3" />
+                  {positionInfo.sharesHeld > 0
+                    ? `In Portfolio · ${positionInfo.sharesHeld} sh`
+                    : "Closed Trade"}
                 </span>
               )}
               {data?.indices?.map((idx) => (
@@ -135,7 +463,9 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                   : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               }`}
             >
-              <Star className={`h-3.5 w-3.5 ${inWatchlist ? "fill-amber-400 text-amber-500" : ""}`} />
+              <Star
+                className={`h-3.5 w-3.5 ${inWatchlist ? "fill-amber-400 text-amber-500" : ""}`}
+              />
               {inWatchlist ? "Saved" : "Watchlist"}
             </button>
             <button
@@ -149,10 +479,10 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-6 p-6">
+        <div className="flex-1 space-y-5 p-6">
           {loading ? (
             <div className="flex h-64 items-center justify-center text-sm text-slate-500">
-              Loading stock history & indicators...
+              Loading stock history &amp; indicators...
             </div>
           ) : error || !data || !s ? (
             <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">
@@ -169,7 +499,9 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                     </span>
                     <span
                       className={`inline-flex items-center gap-1 text-sm font-semibold tabular-nums ${
-                        (s.pct_change_1d ?? 0) >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                        (s.pct_change_1d ?? 0) >= 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
                       }`}
                     >
                       {(s.pct_change_1d ?? 0) >= 0 ? (
@@ -180,12 +512,14 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                       {formatPct(s.pct_change_1d)}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-400">Latest EOD · {formatFullDate(data.latest_date)}</p>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Latest EOD · {formatFullDate(data.latest_date)}
+                  </p>
                 </div>
 
                 {/* Range switcher */}
                 <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800">
-                  {(IS_STATIC_MODE ? (["3M", "6M", "1Y"] as const) : (["3M", "6M", "1Y", "2Y"] as const)).map((r) => (
+                  {rangeOptions.map((r) => (
                     <button
                       key={r}
                       onClick={() => setRange(r)}
@@ -201,11 +535,30 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                 </div>
               </div>
 
-              {/* Price + 20/50/200 DMA chart */}
+              {/* Price + 50/200 DMA + Portfolio Entry/Exit Markers chart */}
               <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">Price & Moving Averages</span>
-                  <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      Price &amp; Moving Averages
+                    </span>
+                    {stockTransactions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowTrades((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition ${
+                          showTrades
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                            : "border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+                        }`}
+                        title="Toggle Buy (IN) / Sell (OUT) markers on chart"
+                      >
+                        {showTrades ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                        My Trades ({stockTransactions.length})
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
                     <span className="flex items-center gap-1">
                       <span className="h-2 w-2 rounded-full bg-[#1e3a8a]" /> Close
                     </span>
@@ -215,11 +568,41 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                     <span className="flex items-center gap-1">
                       <span className="h-2 w-2 rounded-full bg-rose-500" /> 200 DMA
                     </span>
+                    {showTrades && plottedMarkers.length > 0 && (
+                      <>
+                        <span className="flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+                          ▲ IN (Buy)
+                        </span>
+                        <span className="flex items-center gap-1 font-medium text-rose-600 dark:text-rose-400">
+                          ▼ OUT (Sell)
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
-                <div className="h-60 w-full">
+
+                {showTrades && hiddenTradesCount > 0 && (
+                  <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                    <span>
+                      {hiddenTradesCount} trade{hiddenTradesCount > 1 ? "s" : ""} occurred outside
+                      the {range} window.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRange("1Y")}
+                      className="font-semibold underline hover:no-underline"
+                    >
+                      Expand to 1Y
+                    </button>
+                  </div>
+                )}
+
+                <div className="h-72 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={data.series} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                    <ComposedChart
+                      data={data.series}
+                      margin={{ top: 18, right: 16, left: 0, bottom: 12 }}
+                    >
                       <defs>
                         <linearGradient id="priceFill" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="5%" stopColor="#2563eb" stopOpacity={0.14} />
@@ -236,9 +619,231 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                         tickLine={false}
                       />
                       <YAxis
-                        domain={["auto", "auto"]}
+                        domain={yDomain}
                         tick={{ fontSize: 10, fill: "#64748b" }}
-                        width={54}
+                        width={56}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        content={(props) => (
+                          <CustomPriceTooltip
+                            active={props.active}
+                            label={props.label ? String(props.label) : undefined}
+                            payload={props.payload as PriceTooltipPayloadItem[]}
+                            tradesByDate={tradesByDate}
+                          />
+                        )}
+                      />
+
+                      {/* Average Buy Cost horizontal reference line */}
+                      {showTrades &&
+                        positionInfo &&
+                        positionInfo.sharesHeld > 0 &&
+                        positionInfo.avgBuyPrice > 0 && (
+                          <ReferenceLine
+                            y={positionInfo.avgBuyPrice}
+                            stroke="#059669"
+                            strokeDasharray="5 4"
+                            strokeOpacity={0.65}
+                            label={{
+                              value: `Avg Buy ${formatInr(positionInfo.avgBuyPrice)}`,
+                              position: "insideTopLeft",
+                              fill: "#059669",
+                              fontSize: 10,
+                              fontWeight: 600,
+                            }}
+                          />
+                        )}
+
+                      {/* Vertical subtle guide lines on entry/exit dates */}
+                      {showTrades &&
+                        plottedMarkers.map((m) => (
+                          <ReferenceLine
+                            key={`vline-${m.tx.id}`}
+                            x={m.chartDate}
+                            stroke={m.tx.action === "Buy" ? "#10b981" : "#f43f5e"}
+                            strokeDasharray="3 3"
+                            strokeOpacity={0.5}
+                          />
+                        ))}
+
+                      <Area
+                        type="monotone"
+                        dataKey="close"
+                        name="Close (₹)"
+                        stroke="#1e3a8a"
+                        strokeWidth={1.8}
+                        fill="url(#priceFill)"
+                        dot={false}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="dma_50"
+                        name="50 DMA"
+                        stroke="#f59e0b"
+                        strokeWidth={1.3}
+                        dot={false}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="dma_200"
+                        name="200 DMA"
+                        stroke="#ef4444"
+                        strokeWidth={1.5}
+                        dot={false}
+                      />
+
+                      {/* Buy (IN) / Sell (OUT) execution markers */}
+                      {showTrades &&
+                        plottedMarkers.map((m) => (
+                          <ReferenceDot
+                            key={`dot-${m.tx.id}`}
+                            x={m.chartDate}
+                            y={m.tx.price}
+                            r={5}
+                            ifOverflow="extendDomain"
+                            shape={(props: CustomMarkerShapeProps) => (
+                              <TradeMarkerSvg cx={props.cx} cy={props.cy} marker={m} />
+                            )}
+                          />
+                        ))}
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* My Entries & Exits Summary Strip (only shown when stock has portfolio transactions) */}
+              {positionInfo && stockTransactions.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/60">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Briefcase className="h-4 w-4 text-[#1e3a8a] dark:text-blue-400" />
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        Your Entries &amp; Exits in {symbol}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Avg Entry:{" "}
+                        <strong className="text-slate-900 dark:text-white">
+                          {formatInr(positionInfo.avgBuyPrice)}
+                        </strong>
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          positionInfo.netPL >= 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-rose-600 dark:text-rose-400"
+                        }`}
+                      >
+                        Net P/L: {positionInfo.netPL >= 0 ? "+" : ""}
+                        {formatInr(positionInfo.netPL)} ({formatPct(positionInfo.returnPct, 1)})
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-200/80 rounded-lg border border-slate-200/80 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/50">
+                    {stockTransactions.map((tx) => {
+                      const isBuy = tx.action === "Buy";
+                      const curClose = s.close ?? tx.price;
+                      const diffPct =
+                        tx.price > 0 ? ((curClose - tx.price) / tx.price) * 100 : 0;
+                      return (
+                        <div
+                          key={tx.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                isBuy
+                                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                                  : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
+                              }`}
+                            >
+                              {isBuy ? (
+                                <ArrowUpRight className="h-3 w-3" />
+                              ) : (
+                                <ArrowDownRight className="h-3 w-3" />
+                              )}
+                              {isBuy ? "IN · BUY" : "OUT · SELL"}
+                            </span>
+                            <span className="font-medium tabular-nums text-slate-700 dark:text-slate-200">
+                              {formatFullDate(tx.date)}
+                            </span>
+                            {tx.notes && (
+                              <span className="hidden max-w-[160px] truncate text-[11px] text-slate-400 sm:inline">
+                                · {tx.notes}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3 tabular-nums">
+                            <span className="text-slate-600 dark:text-slate-300">
+                              {tx.shares} sh @ <strong>{formatInr(tx.price)}</strong>
+                            </span>
+                            <span
+                              className={`w-24 text-right text-[11px] font-semibold ${
+                                isBuy
+                                  ? diffPct >= 0
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-rose-600 dark:text-rose-400"
+                                  : diffPct <= 0
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-amber-600 dark:text-amber-400"
+                              }`}
+                              title={
+                                isBuy
+                                  ? "Price change since this buy entry"
+                                  : "Current price vs your sell exit price"
+                              }
+                            >
+                              {isBuy
+                                ? `${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(1)}% now`
+                                : `${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(1)}% after`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Mansfield RS Sub-chart (with synced IN / OUT vertical markers) */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
+                <div className="mb-2 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    Mansfield Relative Strength vs Nifty 500
+                  </span>
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      (s.mansfield_rs ?? 0) >= 0 ? "text-emerald-600" : "text-rose-600"
+                    }`}
+                  >
+                    {s.mansfield_rs !== null
+                      ? `${s.mansfield_rs > 0 ? "+" : ""}${s.mansfield_rs.toFixed(2)}`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="h-32 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart
+                      data={data.series}
+                      margin={{ top: 8, right: 16, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                      <XAxis
+                        dataKey="date"
+                        tickFormatter={formatShortDate}
+                        tick={{ fontSize: 10, fill: "#64748b" }}
+                        minTickGap={35}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fill: "#64748b" }}
+                        width={40}
                         axisLine={false}
                         tickLine={false}
                       />
@@ -250,54 +855,24 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                         }}
                         labelFormatter={(l) => formatFullDate(String(l))}
                       />
-                      <Area
-                        type="monotone"
-                        dataKey="close"
-                        name="Close (₹)"
-                        stroke="#1e3a8a"
-                        strokeWidth={1.8}
-                        fill="url(#priceFill)"
-                        dot={false}
-                      />
-                      <Line type="monotone" dataKey="dma_50" name="50 DMA" stroke="#f59e0b" strokeWidth={1.3} dot={false} />
-                      <Line type="monotone" dataKey="dma_200" name="200 DMA" stroke="#ef4444" strokeWidth={1.5} dot={false} />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              {/* Mansfield RS Sub-chart */}
-              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">
-                    Mansfield Relative Strength vs Nifty 500
-                  </span>
-                  <span
-                    className={`font-semibold tabular-nums ${
-                      (s.mansfield_rs ?? 0) >= 0 ? "text-emerald-600" : "text-rose-600"
-                    }`}
-                  >
-                    {s.mansfield_rs !== null ? `${s.mansfield_rs > 0 ? "+" : ""}${s.mansfield_rs.toFixed(2)}` : "—"}
-                  </span>
-                </div>
-                <div className="h-32 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={data.series} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                      <XAxis
-                        dataKey="date"
-                        tickFormatter={formatShortDate}
-                        tick={{ fontSize: 10, fill: "#64748b" }}
-                        minTickGap={35}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis tick={{ fontSize: 10, fill: "#64748b" }} width={40} axisLine={false} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{ borderRadius: 8, border: "1px solid #e2e8f0", fontSize: 12 }}
-                        labelFormatter={(l) => formatFullDate(String(l))}
-                      />
                       <ReferenceLine y={0} stroke="#94a3b8" strokeDasharray="3 3" />
+                      {showTrades &&
+                        plottedMarkers.map((m) => (
+                          <ReferenceLine
+                            key={`rs-vline-${m.tx.id}`}
+                            x={m.chartDate}
+                            stroke={m.tx.action === "Buy" ? "#10b981" : "#f43f5e"}
+                            strokeDasharray="3 3"
+                            strokeOpacity={0.65}
+                            label={{
+                              value: m.tx.action === "Buy" ? "IN" : "OUT",
+                              position: "insideTopRight",
+                              fill: m.tx.action === "Buy" ? "#059669" : "#e11d48",
+                              fontSize: 9,
+                              fontWeight: 700,
+                            }}
+                          />
+                        ))}
                       <Line
                         type="monotone"
                         dataKey="mansfield_rs"
@@ -314,22 +889,40 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
               {/* Key quantitative metrics grid */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 {[
-                  { label: "IBD RS Rating", value: s.rs_rating !== null ? `${s.rs_rating} / 99` : "—" },
+                  {
+                    label: "IBD RS Rating",
+                    value: s.rs_rating !== null ? `${s.rs_rating} / 99` : "—",
+                  },
                   {
                     label: "Mansfield RS",
-                    value: s.mansfield_rs !== null ? `${s.mansfield_rs > 0 ? "+" : ""}${s.mansfield_rs.toFixed(2)}` : "—",
+                    value:
+                      s.mansfield_rs !== null
+                        ? `${s.mansfield_rs > 0 ? "+" : ""}${s.mansfield_rs.toFixed(2)}`
+                        : "—",
                   },
                   { label: "Market Cap", value: formatCrores(s.market_cap_cr) },
-                  { label: "P/E Ratio", value: s.pe_ratio !== null && s.pe_ratio !== undefined ? s.pe_ratio.toFixed(1) : "—" },
+                  {
+                    label: "P/E Ratio",
+                    value:
+                      s.pe_ratio !== null && s.pe_ratio !== undefined
+                        ? s.pe_ratio.toFixed(1)
+                        : "—",
+                  },
                   {
                     label: "200 DMA",
                     value: `${formatInr(s.dma_200)} (${formatPct(s.dist_dma_200_pct, 1)})`,
                   },
                   { label: "20D Avg Turnover", value: formatCrores(s.avg_turnover_20_cr, 2) },
-                  { label: "Volume Surge (20D)", value: s.vol_ratio_20 !== null ? `${s.vol_ratio_20.toFixed(2)}×` : "—" },
+                  {
+                    label: "Volume Surge (20D)",
+                    value: s.vol_ratio_20 !== null ? `${s.vol_ratio_20.toFixed(2)}×` : "—",
+                  },
                   { label: "50 DMA", value: formatInr(s.dma_50) },
                   { label: "52W High Dist.", value: formatPct(s.pct_from_52w_high, 1) },
-                  { label: "200 DMA Trend", value: s.dma_200_rising ? "Rising ↑" : "Flat / Falling ↓" },
+                  {
+                    label: "200 DMA Trend",
+                    value: s.dma_200_rising ? "Rising ↑" : "Flat / Falling ↓",
+                  },
                   { label: "1M Return", value: formatPct(s.ret_1m, 1) },
                   { label: "3M Return", value: formatPct(s.ret_3m, 1) },
                   { label: "1Y Return", value: formatPct(s.ret_1y, 1) },
@@ -338,7 +931,9 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                     key={item.label}
                     className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-800/40"
                   >
-                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{item.label}</div>
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {item.label}
+                    </div>
                     <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                       {item.value}
                     </div>
@@ -352,4 +947,3 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
     </div>
   );
 }
-

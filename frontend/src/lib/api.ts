@@ -240,6 +240,7 @@ function filterAndSortStaticScreener(
 }
 
 const RANGE_SLICE_DAYS: Record<string, number> = {
+  "1M": 24,
   "3M": 65,
   "6M": 130,
   "1Y": 255,

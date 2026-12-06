@@ -6,7 +6,7 @@ from app.routers.utils import clean_int, clean_num
 
 router = APIRouter(prefix="/api/stocks", tags=["stocks"])
 
-RANGE_DAYS = {"3M": 65, "6M": 130, "1Y": 255, "2Y": 520}
+RANGE_DAYS = {"1M": 24, "3M": 65, "6M": 130, "1Y": 255, "2Y": 520}
 
 
 @router.get("/{symbol}/groww-chart")
