@@ -158,6 +158,8 @@ function filterAndSortStaticScreener(
   const mrsMax = numOrNull(params.mrs_max);
   const mcapMin = numOrNull(params.mcap_min);
   const mcapMax = numOrNull(params.mcap_max);
+  const peMin = numOrNull(params.pe_min);
+  const peMax = numOrNull(params.pe_max);
   const dma200Pos = String(params.dma200_pos || "any");
   const dma200DistMin = numOrNull(params.dma200_dist_min);
   const dma200DistMax = numOrNull(params.dma200_dist_max);
@@ -189,6 +191,8 @@ function filterAndSortStaticScreener(
     if (mrsMax !== null && (it.mansfield_rs === null || it.mansfield_rs > mrsMax)) continue;
     if (mcapMin !== null && (it.market_cap_cr === null || it.market_cap_cr < mcapMin)) continue;
     if (mcapMax !== null && (it.market_cap_cr === null || it.market_cap_cr > mcapMax)) continue;
+    if (peMin !== null && (it.pe_ratio === null || it.pe_ratio < peMin)) continue;
+    if (peMax !== null && (it.pe_ratio === null || it.pe_ratio > peMax)) continue;
     if (dma200Pos === "above" && (it.dma_200 === null || it.close === null || it.close <= it.dma_200)) continue;
     if (dma200Pos === "below" && (it.dma_200 === null || it.close === null || it.close >= it.dma_200)) continue;
     if (dma200DistMin !== null && (it.dist_dma_200_pct === null || it.dist_dma_200_pct < dma200DistMin)) continue;
@@ -324,6 +328,7 @@ export const api = {
       "IBD RS Rating",
       "Mansfield RS",
       "Market Cap (Cr)",
+      "P/E Ratio",
       "DMA 200",
       "% vs DMA 200",
       "20D Avg Turnover (Cr)",
@@ -345,6 +350,7 @@ export const api = {
           r.rs_rating ?? "",
           r.mansfield_rs ?? "",
           r.market_cap_cr ?? "",
+          r.pe_ratio ?? "",
           r.dma_200 ?? "",
           r.dist_dma_200_pct ?? "",
           r.avg_turnover_20_cr ?? "",
@@ -471,6 +477,7 @@ export const api = {
             rs_rating: r.rs_rating,
             mansfield_rs: r.mansfield_rs,
             market_cap_cr: r.market_cap_cr,
+            pe_ratio: r.pe_ratio ?? null,
             dma_200: r.dma_200,
             dist_dma_200_pct: r.dist_dma_200_pct,
             avg_turnover_20_cr: r.avg_turnover_20_cr,

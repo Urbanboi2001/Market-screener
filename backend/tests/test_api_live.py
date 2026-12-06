@@ -73,6 +73,13 @@ def test_screener_all_five_criteria_and_stock_detail():
     assert wl_r.status_code == 200
     assert len(wl_r.json()["watchlists"]) >= 1
 
+    # Verify P/E screening filter works cleanly
+    pe_r = client.get("/api/screener", params={"universe": "ALL_NSE", "pe_min": 5, "pe_max": 30})
+    assert pe_r.status_code == 200
+    pe_payload = pe_r.json()
+    assert pe_payload["total"] > 100
+    assert all(5 <= it["pe_ratio"] <= 30 for it in pe_payload["items"])
+
     # Verify Groww chart redirect resolves exact slug
     groww_r = client.get("/api/stocks/RELIANCE/groww-chart", follow_redirects=False)
     assert groww_r.status_code == 302

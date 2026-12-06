@@ -35,6 +35,7 @@ def list_watchlists():
                     m.rs_rating,
                     m.mansfield_rs,
                     m.market_cap_cr,
+                    s.pe_ratio,
                     m.dma_200,
                     m.dist_dma_200_pct,
                     m.avg_turnover_20_cr
@@ -57,6 +58,7 @@ def list_watchlists():
                     "rs_rating": clean_int(r.rs_rating),
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
                     "market_cap_cr": clean_num(r.market_cap_cr, 1),
+                    "pe_ratio": clean_num(r.pe_ratio, 2),
                     "dma_200": clean_num(r.dma_200, 2),
                     "dist_dma_200_pct": clean_num(r.dist_dma_200_pct, 2),
                     "avg_turnover_20_cr": clean_num(r.avg_turnover_20_cr, 2),

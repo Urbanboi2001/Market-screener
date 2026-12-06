@@ -43,6 +43,8 @@ interface ScreenerFilters {
   mrs_max: string;
   mcap_min: string;
   mcap_max: string;
+  pe_min: string;
+  pe_max: string;
   dma200_pos: "any" | "above" | "below";
   dma200_dist_min: string;
   dma200_dist_max: string;
@@ -65,6 +67,8 @@ const DEFAULT_FILTERS: ScreenerFilters = {
   mrs_max: "",
   mcap_min: "",
   mcap_max: "",
+  pe_min: "",
+  pe_max: "",
   dma200_pos: "any",
   dma200_dist_min: "",
   dma200_dist_max: "",
@@ -128,6 +132,7 @@ function summarizeFilters(f: ScreenerFilters): string {
   if (f.rs_min || f.rs_max) parts.push(`RS ${f.rs_min || "1"}–${f.rs_max || "99"}`);
   if (f.mrs_min || f.mrs_max) parts.push(`MRS ${f.mrs_min || "-∞"}..${f.mrs_max || "+∞"}`);
   if (f.mcap_min || f.mcap_max) parts.push(`MCap ₹${f.mcap_min || "0"}–${f.mcap_max || "∞"}Cr`);
+  if (f.pe_min || f.pe_max) parts.push(`P/E ${f.pe_min || "0"}–${f.pe_max || "∞"}`);
   if (f.dma200_pos !== "any") parts.push(`${f.dma200_pos === "above" ? ">" : "<"}200 DMA`);
   if (f.dma200_dist_min || f.dma200_dist_max) {
     parts.push(`200D dist ${f.dma200_dist_min || "-∞"}%..${f.dma200_dist_max || "+∞"}%`);
@@ -335,6 +340,8 @@ function ScreenerContent() {
       mrs_max: filters.mrs_max || undefined,
       mcap_min: filters.mcap_min || undefined,
       mcap_max: filters.mcap_max || undefined,
+      pe_min: filters.pe_min || undefined,
+      pe_max: filters.pe_max || undefined,
       dma200_pos: filters.dma200_pos !== "any" ? filters.dma200_pos : undefined,
       dma200_dist_min: filters.dma200_dist_min || undefined,
       dma200_dist_max: filters.dma200_dist_max || undefined,
@@ -533,7 +540,7 @@ function ScreenerContent() {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">NSE Stock Screener</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Screen NSE equities by IBD RS Rating, Mansfield RS, Market Cap, 200 DMA, 20D Avg Turnover &amp; Share Price
+            Screen NSE equities by IBD RS Rating, Mansfield RS, Market Cap, P/E, 200 DMA, 20D Avg Turnover &amp; Share Price
             {data?.latest_date ? ` · EOD ${formatFullDate(data.latest_date)}` : ""}
           </p>
         </div>
@@ -740,6 +747,48 @@ function ScreenerContent() {
                     </option>
                   ))}
                 </select>
+              </div>
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    P/E Ratio
+                  </label>
+                  <div className="flex gap-1">
+                    {["20", "35", "50"].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => {
+                          updateFilter("pe_min", "");
+                          updateFilter("pe_max", v);
+                        }}
+                        className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-blue-50 hover:text-[#1e3a8a] dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        ≤{v}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="1"
+                    min={0}
+                    placeholder="Min P/E"
+                    value={filters.pe_min}
+                    onChange={(e) => updateFilter("pe_min", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    type="number"
+                    step="1"
+                    min={0}
+                    placeholder="Max P/E"
+                    value={filters.pe_max}
+                    onChange={(e) => updateFilter("pe_max", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
               </div>
             </div>
 
@@ -1055,6 +1104,7 @@ function ScreenerContent() {
                 <SortHeader col="rs_rating" label="IBD RS" />
                 <SortHeader col="mansfield_rs" label="Mansfield RS" />
                 <SortHeader col="market_cap_cr" label="Market Cap" />
+                <SortHeader col="pe_ratio" label="P/E" />
                 <SortHeader col="dma_200" label="200 DMA" />
                 <SortHeader col="dist_dma_200_pct" label="vs 200 DMA" />
                 <SortHeader col="avg_turnover_20_cr" label="20D Avg Turn." />
@@ -1066,14 +1116,14 @@ function ScreenerContent() {
             <tbody className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
               {loading && !data ? (
                 <tr>
-                  <td colSpan={13} className="py-12 text-center text-slate-400">
+                  <td colSpan={14} className="py-12 text-center text-slate-400">
                     Loading NSE screener...
                   </td>
                 </tr>
               ) : !data || data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="py-12 text-center text-slate-400">
-                    No stocks match the current filters. Try relaxing RS, Market Cap, or Turnover thresholds.
+                  <td colSpan={14} className="py-12 text-center text-slate-400">
+                    No stocks match the current filters. Try relaxing RS, Market Cap, P/E, or Turnover thresholds.
                   </td>
                 </tr>
               ) : groupByIndustry ? (
@@ -1085,7 +1135,7 @@ function ScreenerContent() {
                         onClick={() => toggleGroupCollapse(grp.industry)}
                         className="cursor-pointer border-y border-slate-200/80 bg-slate-50/95 transition hover:bg-slate-100/90 dark:border-slate-700/80 dark:bg-slate-800/70 dark:hover:bg-slate-800"
                       >
-                        <td colSpan={13} className="px-3 py-2">
+                        <td colSpan={14} className="px-3 py-2">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                               {collapsed ? (
@@ -1230,6 +1280,9 @@ function ScreenerContent() {
                               {formatCrores(st.market_cap_cr, 0)}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                              {st.pe_ratio !== null && st.pe_ratio !== undefined ? st.pe_ratio.toFixed(1) : "—"}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
                               {formatInr(st.dma_200)}
                             </td>
                             <td
@@ -1356,6 +1409,9 @@ function ScreenerContent() {
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-700 dark:text-slate-200">
                       {formatCrores(st.market_cap_cr, 0)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                      {st.pe_ratio !== null && st.pe_ratio !== undefined ? st.pe_ratio.toFixed(1) : "—"}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
                       {formatInr(st.dma_200)}

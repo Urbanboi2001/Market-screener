@@ -14,6 +14,7 @@ from app.ingestion.market_data import (
     fetch_benchmark_history,
     fetch_fundamentals_parallel,
     fetch_nse_bhavcopy,
+    fetch_nse_pe_ratios,
     fetch_stock_history_batched,
     load_fundamentals_cache,
     save_fundamentals_cache,
@@ -217,24 +218,25 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                         logger.info("Merged NSE Bhavcopy (%s) for %d tracked symbols", candidate, len(bhav))
                     break
 
-            # 4. Hydrate fundamentals from persistent disk cache, then refresh missing/stale ones
+            # 4. Hydrate fundamentals (shares, mcap, PE) from persistent disk cache, then refresh
             fund_cache = load_fundamentals_cache()
             if fund_cache:
                 cache_rows = []
                 for sym, vals in fund_cache.items():
-                    if sym in stocks_map and (vals.get("shares") or vals.get("mcap_cr")):
+                    if sym in stocks_map and (vals.get("shares") or vals.get("mcap_cr") or vals.get("pe_ratio")):
                         cache_rows.append(
                             (
                                 sym,
                                 vals.get("shares"),
                                 vals.get("mcap_cr"),
+                                vals.get("pe_ratio"),
                                 vals.get("updated_at") or datetime.now().isoformat(),
                             )
                         )
                 if cache_rows:
                     cache_df = pd.DataFrame(
                         cache_rows,
-                        columns=["symbol", "shares_outstanding", "market_cap_cr", "updated_at"],
+                        columns=["symbol", "shares_outstanding", "market_cap_cr", "pe_ratio", "updated_at"],
                     )
                     cache_df["updated_at"] = pd.to_datetime(cache_df["updated_at"], errors="coerce").fillna(
                         pd.Timestamp.now()
@@ -245,12 +247,36 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                         UPDATE stocks AS s
                         SET shares_outstanding = COALESCE(s.shares_outstanding, c.shares_outstanding),
                             market_cap_cr = COALESCE(s.market_cap_cr, c.market_cap_cr),
+                            pe_ratio = COALESCE(s.pe_ratio, c.pe_ratio),
                             fundamentals_updated_at = COALESCE(s.fundamentals_updated_at, c.updated_at)
                         FROM tmp_fcache AS c
                         WHERE s.symbol = c.symbol
                         """
                     )
                     con.unregister("tmp_fcache")
+
+            # Fetch latest official NSE daily P/E ratios (single fast CSV for all NSE equities)
+            sync_state.update(stage="pe_ratios", percent=63, message="Fetching official NSE daily P/E ratios...")
+            pe_map = fetch_nse_pe_ratios(max_lookback_days=7)
+            if pe_map:
+                pe_rows = [(sym, val) for sym, val in pe_map.items() if sym in stocks_map]
+                if pe_rows:
+                    pe_df = pd.DataFrame(pe_rows, columns=["symbol", "pe_ratio"])
+                    con.register("tmp_pe", pe_df)
+                    con.execute(
+                        """
+                        UPDATE stocks AS s
+                        SET pe_ratio = p.pe_ratio
+                        FROM tmp_pe AS p
+                        WHERE s.symbol = p.symbol
+                        """
+                    )
+                    con.unregister("tmp_pe")
+                    for sym, val in pe_rows:
+                        entry = fund_cache.get(sym, {})
+                        entry["pe_ratio"] = val
+                        fund_cache[sym] = entry
+                    save_fundamentals_cache(fund_cache)
 
             ttl_cutoff = datetime.now() - timedelta(days=FUNDAMENTALS_TTL_DAYS)
             stale_syms = [
@@ -289,11 +315,15 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                         """,
                         [vals.get("shares_outstanding"), vals.get("market_cap_cr"), now_ts, sym],
                     )
-                    fund_cache[sym] = {
-                        "shares": vals.get("shares_outstanding"),
-                        "mcap_cr": vals.get("market_cap_cr"),
-                        "updated_at": now_iso,
-                    }
+                    existing_entry = fund_cache.get(sym, {})
+                    existing_entry.update(
+                        {
+                            "shares": vals.get("shares_outstanding"),
+                            "mcap_cr": vals.get("market_cap_cr"),
+                            "updated_at": now_iso,
+                        }
+                    )
+                    fund_cache[sym] = existing_entry
                 save_fundamentals_cache(fund_cache)
 
         # 5. Recompute daily_metrics & market_breadth_daily

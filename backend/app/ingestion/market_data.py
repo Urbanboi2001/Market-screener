@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-from app.config import DATA_DIR, HISTORY_PERIOD, NSE_BHAVCOPY_URL, UNIVERSES
+from app.config import DATA_DIR, HISTORY_PERIOD, NSE_BHAVCOPY_URL, NSE_PE_URL, UNIVERSES
 
 logger = logging.getLogger(__name__)
 FUNDAMENTALS_CACHE_PATH = DATA_DIR / "fundamentals_cache.json"
@@ -254,6 +254,57 @@ def fetch_nse_bhavcopy(target_date: date) -> Optional[pd.DataFrame]:
     except Exception as exc:
         logger.debug("NSE Bhavcopy unavailable for %s: %s", target_date, exc)
         return None
+
+
+def fetch_nse_pe_ratios(max_lookback_days: int = 7) -> Dict[str, float]:
+    """
+    Fetch official NSE daily P/E ratios from NSE's PE_ddmmyy.csv archive.
+    Prefers SYMBOL P/E and falls back to ADJUSTED P/E when SYMBOL P/E is missing.
+    """
+    today_dt = date.today()
+    with httpx.Client(headers=NSE_HEADERS, timeout=15.0, follow_redirects=True) as client:
+        for offset in range(0, max_lookback_days + 1):
+            candidate = today_dt - timedelta(days=offset)
+            if candidate.weekday() >= 5:
+                continue
+            date_str = candidate.strftime("%d%m%y")
+            url = NSE_PE_URL.format(date_str=date_str)
+            try:
+                resp = client.get(url)
+                if resp.status_code != 200 or "SYMBOL" not in resp.text[:120]:
+                    continue
+                raw = pd.read_csv(io.StringIO(resp.text))
+                col_map = {c.strip().upper(): c for c in raw.columns}
+                sym_col = col_map.get("SYMBOL")
+                sym_pe_col = col_map.get("SYMBOL P/E")
+                adj_pe_col = col_map.get("ADJUSTED P/E")
+                if not sym_col:
+                    continue
+
+                pe_map: Dict[str, float] = {}
+                # Vectorized parsing handles column names with spaces/slashes cleanly
+                syms = raw[sym_col].astype(str).str.strip().str.upper()
+                sym_pe = (
+                    pd.to_numeric(raw[sym_pe_col], errors="coerce")
+                    if sym_pe_col
+                    else pd.Series(np.nan, index=raw.index)
+                )
+                adj_pe = (
+                    pd.to_numeric(raw[adj_pe_col], errors="coerce")
+                    if adj_pe_col
+                    else pd.Series(np.nan, index=raw.index)
+                )
+                chosen = sym_pe.where(sym_pe.notna() & (sym_pe > 0), adj_pe)
+                for s, val in zip(syms, chosen):
+                    if s and pd.notna(val) and np.isfinite(float(val)) and float(val) > 0:
+                        pe_map[s] = round(float(val), 2)
+
+                if pe_map:
+                    logger.info("Fetched NSE P/E ratios (%s) for %d symbols", candidate, len(pe_map))
+                    return pe_map
+            except Exception as exc:
+                logger.debug("NSE P/E CSV unavailable for %s: %s", candidate, exc)
+    return {}
 
 
 def _fetch_single_fundamental(symbol: str) -> Tuple[str, Optional[float], Optional[float], Optional[str]]:

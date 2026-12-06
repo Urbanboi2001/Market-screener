@@ -49,3 +49,9 @@ NSE_BHAVCOPY_URL = (
     "https://nsearchives.nseindia.com/content/cm/"
     "BhavCopy_NSE_CM_0_0_0_{date_str}_F_0000.csv.zip"
 )
+
+# NSE daily P/E ratio CSV URL template: ddmmyy
+NSE_PE_URL = (
+    "https://nsearchives.nseindia.com/content/equities/peDetail/"
+    "PE_{date_str}.csv"
+)

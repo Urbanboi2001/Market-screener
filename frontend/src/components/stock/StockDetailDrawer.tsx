@@ -320,6 +320,7 @@ export function StockDetailDrawer({ symbol, onClose }: Props) {
                     value: s.mansfield_rs !== null ? `${s.mansfield_rs > 0 ? "+" : ""}${s.mansfield_rs.toFixed(2)}` : "—",
                   },
                   { label: "Market Cap", value: formatCrores(s.market_cap_cr) },
+                  { label: "P/E Ratio", value: s.pe_ratio !== null && s.pe_ratio !== undefined ? s.pe_ratio.toFixed(1) : "—" },
                   {
                     label: "200 DMA",
                     value: `${formatInr(s.dma_200)} (${formatPct(s.dist_dma_200_pct, 1)})`,

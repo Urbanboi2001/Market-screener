@@ -100,6 +100,7 @@ export interface ScreenerStock {
   rs_rating: number | null;
   mansfield_rs: number | null;
   market_cap_cr: number | null;
+  pe_ratio: number | null;
   dma_20: number | null;
   dma_50: number | null;
   dma_150: number | null;
@@ -144,6 +145,7 @@ export interface StockDetailResponse {
     rs_rating: number | null;
     mansfield_rs: number | null;
     market_cap_cr: number | null;
+    pe_ratio: number | null;
     dma_20: number | null;
     dma_50: number | null;
     ema_50: number | null;
@@ -205,6 +207,7 @@ export interface Watchlist {
     rs_rating: number | null;
     mansfield_rs: number | null;
     market_cap_cr: number | null;
+    pe_ratio: number | null;
     dma_200: number | null;
     dist_dma_200_pct: number | null;
     avg_turnover_20_cr: number | null;

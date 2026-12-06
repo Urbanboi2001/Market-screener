@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS stocks (
     sector VARCHAR,
     shares_outstanding DOUBLE,
     market_cap_cr DOUBLE,
+    pe_ratio DOUBLE,
     fundamentals_updated_at TIMESTAMP
 );
 
@@ -162,6 +163,8 @@ def init_db(db_path: Optional[Path] = None) -> None:
     con = get_connection(db_path=db_path)
     try:
         con.execute(SCHEMA_SQL)
+        # Safe additive migrations for existing databases
+        con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS pe_ratio DOUBLE")
         # Ensure a default watchlist exists
         count = con.execute("SELECT COUNT(*) FROM watchlists").fetchone()[0]
         if count == 0:

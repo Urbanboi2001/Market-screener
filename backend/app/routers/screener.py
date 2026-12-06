@@ -19,6 +19,7 @@ ALLOWED_SORT_COLUMNS = {
     "rs_rating": "m.rs_rating",
     "mansfield_rs": "m.mansfield_rs",
     "market_cap_cr": "m.market_cap_cr",
+    "pe_ratio": "s.pe_ratio",
     "dma_200": "m.dma_200",
     "dist_dma_200_pct": "m.dist_dma_200_pct",
     "avg_turnover_20_cr": "m.avg_turnover_20_cr",
@@ -42,6 +43,8 @@ def _build_screener_query(
     mrs_max: Optional[float],
     mcap_min: Optional[float],
     mcap_max: Optional[float],
+    pe_min: Optional[float],
+    pe_max: Optional[float],
     dma200_pos: Optional[str],
     dma200_dist_min: Optional[float],
     dma200_dist_max: Optional[float],
@@ -95,6 +98,13 @@ def _build_screener_query(
     if mcap_max is not None:
         where_clauses.append("m.market_cap_cr <= ?")
         params.append(mcap_max)
+
+    if pe_min is not None:
+        where_clauses.append("s.pe_ratio >= ?")
+        params.append(pe_min)
+    if pe_max is not None:
+        where_clauses.append("s.pe_ratio <= ?")
+        params.append(pe_max)
 
     if dma200_pos == "above":
         where_clauses.append("m.dma_200 IS NOT NULL AND m.close > m.dma_200")
@@ -156,6 +166,8 @@ def screen_stocks(
     mrs_max: Optional[float] = Query(None),
     mcap_min: Optional[float] = Query(None),
     mcap_max: Optional[float] = Query(None),
+    pe_min: Optional[float] = Query(None),
+    pe_max: Optional[float] = Query(None),
     dma200_pos: Optional[str] = Query("any"),
     dma200_dist_min: Optional[float] = Query(None),
     dma200_dist_max: Optional[float] = Query(None),
@@ -184,6 +196,8 @@ def screen_stocks(
             mrs_max,
             mcap_min,
             mcap_max,
+            pe_min,
+            pe_max,
             dma200_pos,
             dma200_dist_min,
             dma200_dist_max,
@@ -215,6 +229,7 @@ def screen_stocks(
                 m.rs_rating,
                 m.mansfield_rs,
                 m.market_cap_cr,
+                s.pe_ratio,
                 m.dma_20,
                 m.dma_50,
                 m.dma_150,
@@ -265,6 +280,7 @@ def screen_stocks(
                     "rs_rating": clean_int(r.rs_rating),
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
                     "market_cap_cr": clean_num(r.market_cap_cr, 1),
+                    "pe_ratio": clean_num(r.pe_ratio, 2),
                     "dma_20": clean_num(r.dma_20, 2),
                     "dma_50": clean_num(r.dma_50, 2),
                     "dma_150": clean_num(r.dma_150, 2),
@@ -310,6 +326,8 @@ def export_screener_csv(
     mrs_max: Optional[float] = Query(None),
     mcap_min: Optional[float] = Query(None),
     mcap_max: Optional[float] = Query(None),
+    pe_min: Optional[float] = Query(None),
+    pe_max: Optional[float] = Query(None),
     dma200_pos: Optional[str] = Query("any"),
     dma200_dist_min: Optional[float] = Query(None),
     dma200_dist_max: Optional[float] = Query(None),
@@ -336,6 +354,8 @@ def export_screener_csv(
             mrs_max,
             mcap_min,
             mcap_max,
+            pe_min,
+            pe_max,
             dma200_pos,
             dma200_dist_min,
             dma200_dist_max,
@@ -359,6 +379,7 @@ def export_screener_csv(
                 "IBD RS Rating",
                 "Mansfield RS",
                 "Market Cap (Cr)",
+                "P/E Ratio",
                 "DMA 200",
                 "% vs DMA 200",
                 "20D Avg Turnover (Cr)",
@@ -376,7 +397,7 @@ def export_screener_csv(
                 f"""
                 SELECT
                     m.symbol, s.company_name, s.industry, m.close, m.pct_change_1d,
-                    m.rs_rating, m.mansfield_rs, m.market_cap_cr, m.dma_200,
+                    m.rs_rating, m.mansfield_rs, m.market_cap_cr, s.pe_ratio, m.dma_200,
                     m.dist_dma_200_pct, m.avg_turnover_20_cr, m.vol_ratio_20,
                     m.ret_3m, m.ret_1y, m.pct_from_52w_high
                 {from_where}
@@ -396,6 +417,7 @@ def export_screener_csv(
                         clean_int(r.rs_rating),
                         clean_num(r.mansfield_rs, 2),
                         clean_num(r.market_cap_cr, 1),
+                        clean_num(r.pe_ratio, 2),
                         clean_num(r.dma_200, 2),
                         clean_num(r.dist_dma_200_pct, 2),
                         clean_num(r.avg_turnover_20_cr, 2),
