@@ -8,7 +8,6 @@ import {
   Calculator,
   Cloud,
   CloudOff,
-  ExternalLink,
   History,
   LineChart,
   Plus,
@@ -509,44 +508,43 @@ export default function PortfolioPage() {
             </div>
           </div>
 
-          {/* Holdings Summary Table (exact columns from Excel Portfolio Summary) */}
+          {/* Holdings Summary Table (compact single-line view fitting on screen) */}
           <div className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+              <table className="w-full border-collapse text-left text-[11px]">
                 <thead>
-                  <tr className="bg-[#1e3a8a] text-[10px] font-bold uppercase tracking-wider text-white">
-                    <th className="px-3.5 py-3">Investment</th>
-                    <th className="px-2.5 py-3 text-right">Current Price</th>
-                    <th className="px-2.5 py-3 text-right">{portfolio.riskSettings.maxRiskPerTradePct}% Stop Loss</th>
+                  <tr className="bg-[#1e3a8a] text-[9.5px] font-bold uppercase tracking-wide text-white">
+                    <th className="whitespace-nowrap px-2.5 py-2">Stock</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Price</th>
                     <th
-                      className="px-2.5 py-3 text-right"
+                      className="whitespace-nowrap px-1.5 py-2 text-right"
                       title="5% Trailing Stop-Loss ratcheting up from peak closing price since entry"
                     >
                       5% Trail SL
                     </th>
-                    <th className="px-2.5 py-3 text-right">Shares</th>
-                    <th className="px-2.5 py-3 text-right">Current Value</th>
-                    <th className="px-2.5 py-3 text-right">Total Invested</th>
-                    <th className="px-2.5 py-3 text-right">Realized Amt</th>
-                    <th className="px-2.5 py-3 text-right">Realized P/L</th>
-                    <th className="px-2.5 py-3 text-right">Unrealized P/L</th>
-                    <th className="px-2.5 py-3 text-right">Net Total P/L</th>
-                    <th className="px-2.5 py-3 text-right">Return %</th>
-                    <th className="px-2.5 py-3 text-right">% Value</th>
-                    <th className="px-2.5 py-3 text-right">Impact %</th>
-                    <th className="px-3 py-3 text-right">Trade</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Qty</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Cur Val</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Invested</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Realized</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Real P/L</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Unreal P/L</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Net P/L</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Ret %</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Wt %</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Impact</th>
+                    <th className="whitespace-nowrap px-2 py-2 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {loading && summary.holdings.length === 0 ? (
                     <tr>
-                      <td colSpan={15} className="py-10 text-center text-slate-400">
+                      <td colSpan={14} className="py-8 text-center text-slate-400">
                         Loading portfolio &amp; live NSE prices...
                       </td>
                     </tr>
                   ) : summary.holdings.length === 0 ? (
                     <tr>
-                      <td colSpan={15} className="py-10 text-center text-slate-400">
+                      <td colSpan={14} className="py-8 text-center text-slate-400">
                         No holdings yet. Click &quot;Add Stock / Transaction&quot; above to record your first Buy!
                       </td>
                     </tr>
@@ -568,61 +566,59 @@ export default function PortfolioPage() {
                           isExited ? "bg-slate-50/50 dark:bg-slate-900/40" : ""
                         }`}
                       >
-                        <td className="px-3.5 py-2.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-bold text-slate-900 dark:text-white">{h.name}</span>
+                        <td className="whitespace-nowrap px-2.5 py-1.5" title={`${h.name} (NSE:${h.symbol})`}>
+                          <div className="flex items-center gap-1">
+                            <span className="font-bold text-slate-900 dark:text-white">{h.symbol}</span>
                             {isExited && (
-                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                              <span className="rounded bg-slate-200 px-1 py-0.5 text-[8.5px] font-bold uppercase text-slate-700 dark:bg-slate-700 dark:text-slate-200">
                                 Exited
                               </span>
                             )}
                             {h.rsRating !== null && h.rsRating !== undefined && (
                               <span
-                                className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${getRsBadgeClass(
+                                className={`rounded px-1 py-0.5 text-[8.5px] font-bold ${getRsBadgeClass(
                                   h.rsRating
                                 )}`}
                               >
-                                RS {h.rsRating}
+                                {h.rsRating}
                               </span>
                             )}
-                          </div>
-                          <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
-                            <span className="font-mono font-semibold text-[#1e3a8a] dark:text-blue-400">
-                              NSE:{h.symbol}
-                            </span>
                             <a
                               href={api.getGrowwChartUrl(h.symbol)}
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              title={`Open ${h.symbol} on Groww`}
+                              className="rounded bg-emerald-50 px-1 py-0.5 text-[8.5px] font-bold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
                             >
                               G
-                              <ExternalLink className="h-2.5 w-2.5" />
                             </a>
                             <a
                               href={api.getScreenerInUrl(h.symbol)}
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 py-0.5 font-semibold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              title={`Open ${h.symbol} on Screener.in`}
+                              className="rounded bg-indigo-50 px-1 py-0.5 text-[8.5px] font-bold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
                             >
                               S
-                              <ExternalLink className="h-2.5 w-2.5" />
                             </a>
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
+                        <td className="whitespace-nowrap px-1.5 py-1.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
                           {formatInr(h.currentPrice)}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums text-rose-600 dark:text-rose-400">
-                          {h.stopLoss2Pct !== null ? formatInr(h.stopLoss2Pct) : "—"}
-                        </td>
                         <td
-                          className="whitespace-nowrap px-2.5 py-2.5 text-right tabular-nums"
+                          className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums"
                           title={
                             trailingStopBySymbol[h.symbol]
-                              ? `Peak since entry: ${formatInr(trailingStopBySymbol[h.symbol]!.peakSinceEntry)} · 5% below peak`
+                              ? `Peak: ${formatInr(trailingStopBySymbol[h.symbol]!.peakSinceEntry)} · ${
+                                  trailingStopBySymbol[h.symbol]!.breached
+                                    ? "SL Hit!"
+                                    : trailingStopBySymbol[h.symbol]!.profitLocked
+                                      ? `+${trailingStopBySymbol[h.symbol]!.profitLockedPct.toFixed(1)}% profit locked`
+                                      : `+${trailingStopBySymbol[h.symbol]!.bufferPct.toFixed(1)}% buffer`
+                                }`
                               : "5% Trailing Stop-Loss"
                           }
                         >
@@ -632,49 +628,41 @@ export default function PortfolioPage() {
                               return <span className="text-slate-400">—</span>;
                             }
                             return (
-                              <div className="flex flex-col items-end leading-tight">
+                              <span className="inline-flex items-center gap-1">
                                 <span
                                   className={`font-semibold ${
                                     tsl.breached
                                       ? "text-rose-600 dark:text-rose-400"
-                                      : "text-violet-700 dark:text-violet-300"
+                                      : tsl.profitLocked
+                                        ? "text-emerald-700 dark:text-emerald-400"
+                                        : "text-violet-700 dark:text-violet-300"
                                   }`}
                                 >
                                   {formatInr(tsl.currentTrailingSL)}
                                 </span>
-                                <span
-                                  className={`mt-0.5 rounded px-1 py-0.5 text-[9px] font-bold ${
-                                    tsl.breached
-                                      ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
-                                      : tsl.profitLocked
-                                        ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                                        : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                                  }`}
-                                >
-                                  {tsl.breached
-                                    ? "SL Hit"
-                                    : tsl.profitLocked
-                                      ? `+${tsl.profitLockedPct.toFixed(1)}% locked`
-                                      : `+${tsl.bufferPct.toFixed(1)}% buf`}
-                                </span>
-                              </div>
+                                {tsl.breached && (
+                                  <span className="rounded bg-rose-100 px-1 text-[8.5px] font-bold text-rose-700 dark:bg-rose-950 dark:text-rose-300">
+                                    Hit
+                                  </span>
+                                )}
+                              </span>
                             );
                           })()}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums">
+                        <td className="whitespace-nowrap px-1.5 py-1.5 text-right font-semibold tabular-nums">
                           {h.sharesHeld.toLocaleString("en-IN")}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
+                        <td className="whitespace-nowrap px-1.5 py-1.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
                           {formatInr(h.currentValue)}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                        <td className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
                           {formatInr(h.totalInvested)}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                        <td className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums text-slate-600 dark:text-slate-300">
                           {formatInr(h.realizedAmount)}
                         </td>
                         <td
-                          className={`whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums ${
+                          className={`whitespace-nowrap px-1.5 py-1.5 text-right font-semibold tabular-nums ${
                             h.realizedPL > 0
                               ? "text-emerald-600 dark:text-emerald-400"
                               : h.realizedPL < 0
@@ -685,7 +673,7 @@ export default function PortfolioPage() {
                           {formatSignedInr(h.realizedPL)}
                         </td>
                         <td
-                          className={`whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums ${
+                          className={`whitespace-nowrap px-1.5 py-1.5 text-right font-semibold tabular-nums ${
                             h.unrealizedPL > 0
                               ? "text-emerald-600 dark:text-emerald-400"
                               : h.unrealizedPL < 0
@@ -696,7 +684,7 @@ export default function PortfolioPage() {
                           {formatSignedInr(h.unrealizedPL)}
                         </td>
                         <td
-                          className={`whitespace-nowrap px-2.5 py-2.5 text-right font-bold tabular-nums ${
+                          className={`whitespace-nowrap px-1.5 py-1.5 text-right font-bold tabular-nums ${
                             h.netTotalPL >= 0
                               ? "text-emerald-600 dark:text-emerald-400"
                               : "text-rose-600 dark:text-rose-400"
@@ -705,36 +693,35 @@ export default function PortfolioPage() {
                           {formatSignedInr(h.netTotalPL)}
                         </td>
                         <td
-                          className={`whitespace-nowrap px-2.5 py-2.5 text-right font-bold tabular-nums ${
+                          className={`whitespace-nowrap px-1.5 py-1.5 text-right font-bold tabular-nums ${
                             h.totalReturnPct >= 0
                               ? "text-emerald-600 dark:text-emerald-400"
                               : "text-rose-600 dark:text-rose-400"
                           }`}
                         >
-                          {formatPct(h.totalReturnPct)}
+                          {formatPct(h.totalReturnPct, 1)}
                         </td>
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-right tabular-nums text-slate-700 dark:text-slate-200">
-                          {h.pctOfTotalValue.toFixed(2)}%
+                        <td className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums text-slate-700 dark:text-slate-200">
+                          {h.pctOfTotalValue.toFixed(1)}%
                         </td>
                         <td
-                          className={`whitespace-nowrap px-2.5 py-2.5 text-right font-semibold tabular-nums ${
+                          className={`whitespace-nowrap px-1.5 py-1.5 text-right font-semibold tabular-nums ${
                             h.portfolioImpactPct >= 0
                               ? "text-emerald-600 dark:text-emerald-400"
                               : "text-rose-600 dark:text-rose-400"
                           }`}
                         >
-                          {formatPct(h.portfolioImpactPct)}
+                          {formatPct(h.portfolioImpactPct, 1)}
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                        <td className="whitespace-nowrap px-2 py-1.5 text-right">
                           <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
                               onClick={() => openStock(h.symbol, { range: "3M" })}
-                              title={`Open ${h.symbol} chart with Buy/Sell entry & exit markers`}
-                              className="inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-1 text-[10px] font-bold text-[#1e3a8a] hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                              title={`Open ${h.symbol} chart with entry & exit markers`}
+                              className="inline-flex items-center rounded bg-blue-50 p-1 text-[#1e3a8a] hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
                             >
                               <LineChart className="h-3 w-3" />
-                              Chart
                             </button>
                             <button
                               type="button"
@@ -746,9 +733,10 @@ export default function PortfolioPage() {
                                   price: h.currentPrice,
                                 })
                               }
-                              className="rounded bg-emerald-50 px-1.5 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              title={`Buy ${h.symbol}`}
+                              className="rounded bg-emerald-50 px-1 py-0.5 text-[9.5px] font-bold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
                             >
-                              +Buy
+                              +B
                             </button>
                             {h.sharesHeld > 0 && (
                               <button
@@ -761,9 +749,10 @@ export default function PortfolioPage() {
                                     price: h.currentPrice,
                                   })
                                 }
-                                className="rounded bg-rose-50 px-1.5 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300"
+                                title={`Sell ${h.symbol}`}
+                                className="rounded bg-rose-50 px-1 py-0.5 text-[9.5px] font-bold text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300"
                               >
-                                -Sell
+                                -S
                               </button>
                             )}
                           </div>
@@ -775,46 +764,45 @@ export default function PortfolioPage() {
                 </tbody>
                 {summary.holdings.length > 0 && (
                   <tfoot>
-                    <tr className="bg-[#1e3a8a] text-xs font-bold text-white">
-                      <td className="px-3.5 py-3">
-                        Total Portfolio{" "}
-                        <span className="ml-1.5 font-normal opacity-80">
-                          ({summary.holdings.filter((h) => h.sharesHeld > 0).length} Open ·{" "}
-                          {summary.holdings.filter((h) => h.sharesHeld <= 0).length} Exited)
+                    <tr className="bg-[#1e3a8a] text-[11px] font-bold text-white">
+                      <td className="whitespace-nowrap px-2.5 py-2">
+                        Total{" "}
+                        <span className="font-normal opacity-80">
+                          ({summary.holdings.filter((h) => h.sharesHeld > 0).length}O ·{" "}
+                          {summary.holdings.filter((h) => h.sharesHeld <= 0).length}E)
                         </span>
                       </td>
-                      <td className="px-2.5 py-3" />
-                      <td className="px-2.5 py-3" />
-                      <td className="px-2.5 py-3" />
-                      <td className="px-2.5 py-3 text-right tabular-nums">
+                      <td className="px-1.5 py-2" />
+                      <td className="px-1.5 py-2" />
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {summary.totals.totalShares.toLocaleString("en-IN")}
                       </td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatInr(summary.totals.totalPortfolioValue)}
                       </td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatInr(summary.totals.totalInvested)}
                       </td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatInr(summary.totals.totalRealizedAmount)}
                       </td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatSignedInr(summary.totals.netRealizedPL)}
                       </td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatSignedInr(summary.totals.netUnrealizedPL)}
                       </td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatSignedInr(summary.totals.netTotalPL)}
                       </td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">
-                        {formatPct(summary.totals.overallReturnPct)}
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
+                        {formatPct(summary.totals.overallReturnPct, 1)}
                       </td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">100.00%</td>
-                      <td className="px-2.5 py-3 text-right tabular-nums">
-                        {formatPct(summary.totals.overallReturnPct)}
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">100%</td>
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
+                        {formatPct(summary.totals.overallReturnPct, 1)}
                       </td>
-                      <td className="px-3 py-3" />
+                      <td className="px-2 py-2" />
                     </tr>
                   </tfoot>
                 )}
