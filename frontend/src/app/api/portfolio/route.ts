@@ -121,8 +121,9 @@ export async function POST(req: NextRequest) {
 
     if (action === "import_transactions" && Array.isArray(body?.transactions)) {
       const incoming = body.transactions as PortfolioTransaction[];
-      const nextTransactions = [...current.transactions];
-      const nextManualPrices = { ...current.manualPrices };
+      const replaceExisting = body?.replaceExisting === true;
+      const nextTransactions = replaceExisting ? [] : [...current.transactions];
+      const nextManualPrices = replaceExisting ? {} : { ...current.manualPrices };
       const seenIds = new Set(nextTransactions.map((t) => t.id));
       const seenFp = new Set(
         nextTransactions.map(

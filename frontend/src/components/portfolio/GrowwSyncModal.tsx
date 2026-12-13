@@ -57,11 +57,12 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
     Array<{ symbol: string; totalQuantity: number; averagePrice: number }>
   >([]);
 
-  // CSV Import state
+  // CSV / Excel Import state
   const [csvPreview, setCsvPreview] = useState<PortfolioTransaction[]>([]);
   const [csvWarnings, setCsvWarnings] = useState<string[]>([]);
   const [csvSkipped, setCsvSkipped] = useState(0);
   const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [replaceLedgerOnFileImport, setReplaceLedgerOnFileImport] = useState(true);
 
   const loadStatus = useCallback(async () => {
     try {
@@ -195,6 +196,7 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
         body: JSON.stringify({
           action: "import_transactions",
           transactions: csvPreview,
+          replaceExisting: replaceLedgerOnFileImport,
         }),
       });
       const json = await res.json();
@@ -204,7 +206,9 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
       }
       onPortfolioUpdated(json.portfolio);
       setSuccessMsg(
-        `Imported ${json.added} Groww Buy/Sell transaction${json.added === 1 ? "" : "s"} (${json.skipped} duplicate${json.skipped === 1 ? "" : "s"} skipped).`
+        replaceLedgerOnFileImport
+          ? `Replaced ledger cleanly with ${json.added} Groww Buy/Sell transaction${json.added === 1 ? "" : "s"}.`
+          : `Imported ${json.added} Groww Buy/Sell transaction${json.added === 1 ? "" : "s"} (${json.skipped} duplicate${json.skipped === 1 ? "" : "s"} skipped).`
       );
       setCsvPreview([]);
       setCsvFileName(null);
@@ -540,7 +544,18 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
               )}
 
               {csvPreview.length > 0 && (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
+                  <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
+                    <input
+                      type="checkbox"
+                      checked={replaceLedgerOnFileImport}
+                      onChange={(e) => setReplaceLedgerOnFileImport(e.target.checked)}
+                      className="mt-0.5 rounded border-emerald-400 text-emerald-600"
+                    />
+                    <span>
+                      <strong>Replace existing ledger with this Groww file (Recommended)</strong> — clears any older manual entries or duplicates so your portfolio matches Groww to the rupee.
+                    </span>
+                  </label>
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold text-slate-800 dark:text-slate-100">
                       Ready to import {csvPreview.length} executed transaction{csvPreview.length === 1 ? "" : "s"}
