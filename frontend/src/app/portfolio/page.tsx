@@ -551,15 +551,31 @@ export default function PortfolioPage() {
                       </td>
                     </tr>
                   ) : (
-                    summary.holdings.map((h) => (
+                    [...summary.holdings]
+                      .sort((a, b) => {
+                        const aOpen = a.sharesHeld > 0 ? 0 : 1;
+                        const bOpen = b.sharesHeld > 0 ? 0 : 1;
+                        if (aOpen !== bOpen) return aOpen - bOpen;
+                        return b.currentValue - a.currentValue || b.totalInvested - a.totalInvested;
+                      })
+                      .map((h) => {
+                        const isExited = h.sharesHeld <= 0;
+                        return (
                       <tr
                         key={h.symbol}
                         onClick={() => openStock(h.symbol, { range: "3M" })}
-                        className="cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/60"
+                        className={`cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/60 ${
+                          isExited ? "bg-slate-50/50 dark:bg-slate-900/40" : ""
+                        }`}
                       >
                         <td className="px-3.5 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold text-slate-900 dark:text-white">{h.name}</span>
+                            {isExited && (
+                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                                Exited
+                              </span>
+                            )}
                             {h.rsRating !== null && h.rsRating !== undefined && (
                               <span
                                 className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${getRsBadgeClass(
@@ -753,7 +769,8 @@ export default function PortfolioPage() {
                           </div>
                         </td>
                       </tr>
-                    ))
+                        );
+                      })
                   )}
                 </tbody>
                 {summary.holdings.length > 0 && (
@@ -762,7 +779,8 @@ export default function PortfolioPage() {
                       <td className="px-3.5 py-3">
                         Total Portfolio{" "}
                         <span className="ml-1.5 font-normal opacity-80">
-                          (Holdings: {summary.totals.holdingsCount})
+                          ({summary.holdings.filter((h) => h.sharesHeld > 0).length} Open ·{" "}
+                          {summary.holdings.filter((h) => h.sharesHeld <= 0).length} Exited)
                         </span>
                       </td>
                       <td className="px-2.5 py-3" />

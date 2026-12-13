@@ -48,7 +48,6 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
   const [saveCredentials, setSaveCredentials] = useState(true);
   const [syncOrders, setSyncOrders] = useState(true);
   const [reconcileHoldings, setReconcileHoldings] = useState(true);
-  const [replaceWithGrowwHoldings, setReplaceWithGrowwHoldings] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -123,7 +122,7 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
           saveCredentials,
           syncOrders,
           reconcileHoldings,
-          replaceWithGrowwHoldings,
+          replaceWithGrowwHoldings: false,
         }),
       });
 
@@ -446,20 +445,20 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
                     className="rounded border-slate-300 text-emerald-600"
                   />
                   <span>
-                    Import missing <strong>Groww Demat Holdings</strong> (keeps existing trade dates intact)
+                    Import missing <strong>Groww Demat Holdings</strong> (always preserves exited trades &amp; past sells)
                   </span>
                 </label>
-                <label className="flex cursor-pointer items-center gap-2 text-amber-700 dark:text-amber-300">
-                  <input
-                    type="checkbox"
-                    checked={replaceWithGrowwHoldings}
-                    onChange={(e) => setReplaceWithGrowwHoldings(e.target.checked)}
-                    className="rounded border-slate-300 text-amber-600"
-                  />
-                  <span>
-                    Replace entire ledger with current Groww Demat Holdings (resets manual entries)
-                  </span>
-                </label>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Need to restore exited trades (e.g. JSLL, SYNCOMF) &amp; full past Buy/Sell history? Use the{" "}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("csv")}
+                    className="font-semibold text-emerald-700 underline hover:no-underline dark:text-emerald-400"
+                  >
+                    Order History (.xlsx / .csv)
+                  </button>{" "}
+                  tab instead.
+                </p>
                 <label className="flex cursor-pointer items-center gap-2 border-t border-slate-200 pt-2 text-slate-600 dark:border-slate-800 dark:text-slate-400">
                   <input
                     type="checkbox"
