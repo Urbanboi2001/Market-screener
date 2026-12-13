@@ -455,10 +455,23 @@ export const api = {
       );
       const days = RANGE_SLICE_DAYS[range.toUpperCase()] || 255;
       const inWl = getLocalWatchlistSymbolSet().has(sym);
+      type CompactBar = StockDetailResponse["series"][number] & {
+        o?: number | null;
+        h?: number | null;
+        l?: number | null;
+        v?: number | null;
+      };
+      const normalizedSeries = (detail.series as CompactBar[]).slice(-days).map((b) => ({
+        ...b,
+        open: b.open ?? b.o ?? b.close,
+        high: b.high ?? b.h ?? b.close,
+        low: b.low ?? b.l ?? b.close,
+        volume: b.volume ?? b.v ?? null,
+      }));
       return {
         ...detail,
         in_watchlist: inWl,
-        series: detail.series.slice(-days),
+        series: normalizedSeries,
       };
     }
     return fetchJson<StockDetailResponse>(

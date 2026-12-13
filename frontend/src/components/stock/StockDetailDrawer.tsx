@@ -17,14 +17,17 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Briefcase,
+  CandlestickChart as CandleIcon,
   ExternalLink,
   Eye,
   EyeOff,
+  LineChart as LineIcon,
   Star,
   TrendingDown,
   TrendingUp,
   X,
 } from "lucide-react";
+import { CandlestickChart } from "@/components/stock/CandlestickChart";
 import { api, IS_STATIC_MODE } from "@/lib/api";
 import {
   formatCrores,
@@ -286,14 +289,36 @@ function CustomPriceTooltip({ active, label, payload, tradesByDate }: PriceToolt
   );
 }
 
+const LS_CHART_MODE_KEY = "marketpulse_chart_mode_v1";
+
 export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
   const [range, setRange] = useState<StockChartRange>(initialRange || "1Y");
+  const [chartMode, setChartMode] = useState<"candles" | "line">("candles");
+  const [candleTimeframe, setCandleTimeframe] = useState<"D" | "W">("D");
   const [data, setData] = useState<StockDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inWatchlist, setInWatchlist] = useState(false);
   const [stockTransactions, setStockTransactions] = useState<PortfolioTransaction[]>([]);
   const [showTrades, setShowTrades] = useState(true);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(LS_CHART_MODE_KEY);
+      if (saved === "candles" || saved === "line") setChartMode(saved);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const switchChartMode = (mode: "candles" | "line") => {
+    setChartMode(mode);
+    try {
+      window.localStorage.setItem(LS_CHART_MODE_KEY, mode);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     setRange(initialRange || "1Y");
@@ -653,10 +678,64 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
               {/* Price + 50/200 DMA + Portfolio Entry/Exit Markers chart */}
               <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-slate-700 dark:text-slate-200">
                       Price &amp; Moving Averages
                     </span>
+                    {/* Candles | Line chart type switcher */}
+                    <div
+                      className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+                      role="tablist"
+                      aria-label="Chart Type"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={chartMode === "candles"}
+                        onClick={() => switchChartMode("candles")}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                          chartMode === "candles"
+                            ? "bg-[#1e3a8a] text-white shadow-sm"
+                            : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                        }`}
+                      >
+                        <CandleIcon className="h-3 w-3" />
+                        Candles
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={chartMode === "line"}
+                        onClick={() => switchChartMode("line")}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                          chartMode === "line"
+                            ? "bg-[#1e3a8a] text-white shadow-sm"
+                            : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                        }`}
+                      >
+                        <LineIcon className="h-3 w-3" />
+                        Line
+                      </button>
+                    </div>
+                    {chartMode === "candles" && (
+                      <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+                        {(["D", "W"] as const).map((tf) => (
+                          <button
+                            key={tf}
+                            type="button"
+                            onClick={() => setCandleTimeframe(tf)}
+                            title={tf === "D" ? "Daily Candles" : "Weekly Candles"}
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold transition ${
+                              candleTimeframe === tf
+                                ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
+                                : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                            }`}
+                          >
+                            {tf === "D" ? "Daily" : "Weekly"}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {stockTransactions.length > 0 && (
                       <button
                         type="button"
@@ -721,12 +800,23 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                   </div>
                 )}
 
-                <div className="h-72 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart
-                      data={chartSeries}
-                      margin={{ top: 18, right: 16, left: 0, bottom: 12 }}
-                    >
+                {chartMode === "candles" ? (
+                  <CandlestickChart
+                    series={chartSeries}
+                    timeframe={candleTimeframe}
+                    transactions={stockTransactions}
+                    showTrades={showTrades}
+                    avgBuyPrice={positionInfo?.avgBuyPrice}
+                    sharesHeld={positionInfo?.sharesHeld}
+                    stopLoss5Pct={positionInfo?.stopLoss5Pct}
+                  />
+                ) : (
+                  <div className="h-72 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart
+                        data={chartSeries}
+                        margin={{ top: 18, right: 16, left: 0, bottom: 12 }}
+                      >
                       <defs>
                         <linearGradient id="priceFill" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="5%" stopColor="#2563eb" stopOpacity={0.14} />
@@ -888,9 +978,10 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                               )}
                             />
                           ))}
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                </div>
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
               </div>
 
               {/* My Entries & Exits Summary Strip (only shown when stock has portfolio transactions) */}

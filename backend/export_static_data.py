@@ -221,15 +221,19 @@ def export_all_static_data() -> None:
             },
         )
 
-        # 5. Per-stock 1Y chart series (compact ~12 KB per stock, loaded lazily by StockDetailDrawer)
-        logger.info("Exporting per-stock 1Y chart JSON files for %d symbols...", len(summary_by_sym))
+        # 5. Per-stock 1Y chart series (compact OHLCV + indicators, loaded lazily by StockDetailDrawer)
+        logger.info("Exporting per-stock 1Y OHLCV chart JSON files for %d symbols...", len(summary_by_sym))
         hist_df = con.execute(
             """
             WITH ranked AS (
                 SELECT
                     p.symbol,
                     p.trade_date,
+                    p.open,
+                    p.high,
+                    p.low,
                     p.close,
+                    p.volume,
                     m.dma_50,
                     m.dma_200,
                     m.mansfield_rs,
@@ -237,7 +241,7 @@ def export_all_static_data() -> None:
                 FROM daily_prices p
                 LEFT JOIN daily_metrics m ON p.symbol = m.symbol AND p.trade_date = m.trade_date
             )
-            SELECT symbol, trade_date, close, dma_50, dma_200, mansfield_rs
+            SELECT symbol, trade_date, open, high, low, close, volume, dma_50, dma_200, mansfield_rs
             FROM ranked
             WHERE rn <= 260
             ORDER BY symbol ASC, trade_date ASC
@@ -256,7 +260,11 @@ def export_all_static_data() -> None:
             series = [
                 {
                     "date": str(r.trade_date)[:10],
+                    "o": clean_num(r.open, 2),
+                    "h": clean_num(r.high, 2),
+                    "l": clean_num(r.low, 2),
                     "close": clean_num(r.close, 2),
+                    "v": clean_int(r.volume),
                     "dma_50": clean_num(r.dma_50, 2),
                     "dma_200": clean_num(r.dma_200, 2),
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),

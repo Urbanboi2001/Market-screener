@@ -119,6 +119,61 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ storage, ok, portfolio: next });
     }
 
+    if (action === "import_transactions" && Array.isArray(body?.transactions)) {
+      const incoming = body.transactions as PortfolioTransaction[];
+      const nextTransactions = [...current.transactions];
+      const nextManualPrices = { ...current.manualPrices };
+      const seenIds = new Set(nextTransactions.map((t) => t.id));
+      const seenFp = new Set(
+        nextTransactions.map(
+          (t) =>
+            `${t.symbol.trim().toUpperCase()}|${t.date}|${t.action}|${t.shares}|${Number(t.price).toFixed(2)}`
+        )
+      );
+
+      let added = 0;
+      let skipped = 0;
+      for (const rawTx of incoming) {
+        const symbol = String(rawTx?.symbol || "").trim().toUpperCase();
+        const shares = Number(rawTx?.shares);
+        const price = Number(rawTx?.price);
+        if (!symbol || !Number.isFinite(shares) || shares <= 0 || !Number.isFinite(price) || price <= 0) {
+          skipped++;
+          continue;
+        }
+        const txAction = rawTx.action === "Sell" ? "Sell" : "Buy";
+        const date = String(rawTx.date || new Date().toISOString().slice(0, 10));
+        const id = String(rawTx.id || `imp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+        const fp = `${symbol}|${date}|${txAction}|${shares}|${price.toFixed(2)}`;
+        if (seenIds.has(id) || seenFp.has(fp)) {
+          skipped++;
+          continue;
+        }
+        seenIds.add(id);
+        seenFp.add(fp);
+        nextTransactions.push({
+          id,
+          symbol,
+          name: String(rawTx.name || symbol).trim(),
+          date,
+          action: txAction,
+          shares,
+          price: Number(price.toFixed(2)),
+          ...(rawTx.notes ? { notes: String(rawTx.notes).trim() } : {}),
+        });
+        if (!nextManualPrices[symbol]) nextManualPrices[symbol] = Number(price.toFixed(2));
+        added++;
+      }
+
+      const next: PortfolioData = {
+        ...current,
+        transactions: nextTransactions,
+        manualPrices: nextManualPrices,
+      };
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
+      return NextResponse.json({ storage, ok, added, skipped, portfolio: next });
+    }
+
     if (action === "reset_seed") {
       const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, INITIAL_PORTFOLIO_DATA);
       return NextResponse.json({ storage, ok, portfolio: INITIAL_PORTFOLIO_DATA });

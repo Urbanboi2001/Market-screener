@@ -12,6 +12,7 @@ import {
   History,
   LineChart,
   Plus,
+  RefreshCw,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,6 +30,7 @@ import {
   type TrailingStopResult,
   type TransactionAction,
 } from "@/lib/portfolio";
+import { GrowwSyncModal } from "@/components/portfolio/GrowwSyncModal";
 import { PositionSizeCalculator } from "@/components/portfolio/PositionSizeCalculator";
 import { useStockDrawer } from "@/components/stock/StockDrawerContext";
 
@@ -54,6 +56,7 @@ export default function PortfolioPage() {
 
   // Transaction Modal state
   const [txModalOpen, setTxModalOpen] = useState(false);
+  const [growwModalOpen, setGrowwModalOpen] = useState(false);
   const [txSymbol, setTxSymbol] = useState("");
   const [txName, setTxName] = useState("");
   const [txAction, setTxAction] = useState<TransactionAction>("Buy");
@@ -368,14 +371,24 @@ export default function PortfolioPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openTransactionModal({ action: "Buy" })}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e3a8a] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-[#1e40af]"
-        >
-          <Plus className="h-4 w-4" />
-          Add Stock / Transaction
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setGrowwModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 shadow-sm transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Sync Groww
+          </button>
+          <button
+            type="button"
+            onClick={() => openTransactionModal({ action: "Buy" })}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e3a8a] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-[#1e40af]"
+          >
+            <Plus className="h-4 w-4" />
+            Add Stock / Transaction
+          </button>
+        </div>
       </div>
 
       {/* Navigation Tabs */}
@@ -1231,6 +1244,17 @@ export default function PortfolioPage() {
           </div>
         </div>
       )}
+
+      {/* GROWW LIVE API & HISTORICAL CSV SYNC MODAL */}
+      <GrowwSyncModal
+        open={growwModalOpen}
+        onClose={() => setGrowwModalOpen(false)}
+        liveQuotes={liveQuotes}
+        onPortfolioUpdated={(next) => {
+          setPortfolio(next);
+          saveLocalBackup(next);
+        }}
+      />
     </div>
   );
 }
