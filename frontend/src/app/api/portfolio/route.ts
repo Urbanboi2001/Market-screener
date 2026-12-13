@@ -145,7 +145,16 @@ export async function POST(req: NextRequest) {
         const date = String(rawTx.date || new Date().toISOString().slice(0, 10));
         const id = String(rawTx.id || `imp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
         const fp = `${symbol}|${date}|${txAction}|${shares}|${price.toFixed(2)}`;
-        if (seenIds.has(id) || seenFp.has(fp)) {
+        // Also match same symbol+date+action+shares within 1% price tolerance (handles minor paise rounding between manual & Groww value/qty)
+        const nearDuplicate = nextTransactions.some(
+          (t) =>
+            t.symbol.trim().toUpperCase() === symbol &&
+            t.date === date &&
+            t.action === txAction &&
+            Math.abs(t.shares - shares) < 0.001 &&
+            Math.abs(t.price - price) / Math.max(price, 1) < 0.01
+        );
+        if (seenIds.has(id) || seenFp.has(fp) || nearDuplicate) {
           skipped++;
           continue;
         }

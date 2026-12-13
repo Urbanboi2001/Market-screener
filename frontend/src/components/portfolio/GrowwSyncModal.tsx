@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { formatInr } from "@/lib/format";
-import { parseGrowwTradeCsv } from "@/lib/growwCsv";
+import { parseGrowwTradeFile } from "@/lib/growwCsv";
 import type { LiveStockQuote, PortfolioData, PortfolioTransaction } from "@/lib/portfolio";
 
 type GrowwAuthMode = "totp" | "access_token" | "approval";
@@ -170,11 +170,17 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
     setCsvWarnings([]);
     if (!file) return;
     setCsvFileName(file.name);
-    const text = await file.text();
-    const parsed = parseGrowwTradeCsv(text, liveQuotes);
-    setCsvPreview(parsed.transactions);
-    setCsvSkipped(parsed.skippedRows);
-    setCsvWarnings(parsed.warnings);
+    try {
+      const parsed = await parseGrowwTradeFile(file, liveQuotes);
+      setCsvPreview(parsed.transactions);
+      setCsvSkipped(parsed.skippedRows);
+      setCsvWarnings(parsed.warnings);
+    } catch (err) {
+      setCsvPreview([]);
+      setErrorMsg(
+        err instanceof Error ? `Could not read file: ${err.message}` : "Could not read file."
+      );
+    }
   };
 
   const handleImportCsv = async () => {
@@ -229,7 +235,7 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
                 Sync Portfolio from Groww
               </h2>
               <p className="text-[11px] text-slate-500">
-                Pull Buy/Sell trades &amp; Demat holdings via Groww Trading API or Tradebook CSV
+                Pull Buy/Sell trades &amp; Demat holdings via Groww API or Order History (.xlsx / .csv)
               </p>
             </div>
           </div>
@@ -275,7 +281,7 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
             }`}
           >
             <FileSpreadsheet className="h-3.5 w-3.5" />
-            Historical Order History CSV
+            Order History (.xlsx / .csv)
           </button>
         </div>
 
@@ -501,28 +507,27 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
             <div className="space-y-4">
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-300">
                 <p className="font-semibold text-slate-800 dark:text-slate-100">
-                  Import Past Historical Buy &amp; Sell Dates from Groww
+                  Import Groww Order History Excel (.xlsx) or CSV Directly
                 </p>
                 <p className="mt-1 text-[11px] leading-relaxed">
-                  Groww&apos;s Live API returns today&apos;s orders and current Demat holdings. To plot{" "}
-                  <strong>historical</strong> entry/exit markers from past weeks or months, download
-                  your <strong>Order History / Equity Tradebook CSV</strong> from{" "}
-                  <strong>Groww → Reports → Stocks → Order History</strong> and upload it here.
-                  Duplicate trades are skipped automatically.
+                  Upload the exact <strong>.xlsx</strong> (or .csv) file downloaded from{" "}
+                  <strong>Groww → Reports → Stocks → Order History</strong>. All executed Buy &amp;
+                  Sell orders (Symbol, Quantity, Value ÷ Qty price, and exact Execution Date) are
+                  parsed automatically, and existing trades are skipped with zero duplicates.
                 </p>
               </div>
 
               <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/50 px-4 py-6 text-center transition hover:border-emerald-500 hover:bg-emerald-50/30 dark:border-slate-700 dark:bg-slate-950/30">
                 <Upload className="h-6 w-6 text-emerald-600" />
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  {csvFileName ? `Selected: ${csvFileName}` : "Click to upload Groww Order History (.csv)"}
+                  {csvFileName ? `Selected: ${csvFileName}` : "Click to upload Groww Order History (.xlsx / .csv)"}
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Auto-detects Stock, Buy/Sell Type, Quantity, Price &amp; Execution Date
+                  Supports native Groww Excel (.xlsx / .xls) and CSV exports · Auto-deduplicates
                 </div>
                 <input
                   type="file"
-                  accept=".csv,.tsv,.txt"
+                  accept=".xlsx,.xls,.csv,.tsv,.txt"
                   onChange={(e) => handleCsvFileChange(e.target.files?.[0] || null)}
                   className="hidden"
                 />

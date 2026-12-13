@@ -1,3 +1,4 @@
+import * as XLSX from "xlsx";
 import type { LiveStockQuote, PortfolioTransaction, TransactionAction } from "./portfolio";
 
 export interface ParsedGrowwCsvResult {
@@ -45,8 +46,17 @@ const MONTHS: Record<string, string> = {
   dec: "12",
 };
 
-function parseFlexibleDate(raw: string): string | null {
-  const s = raw.trim().replace(/^["']|["']$/g, "");
+function parseFlexibleDate(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+
+  // Handle Excel numeric serial dates just in case raw=true cells appear
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 20000 && raw < 80000) {
+    const excelEpoch = Date.UTC(1899, 11, 30);
+    const dt = new Date(excelEpoch + raw * 86_400_000);
+    if (!Number.isNaN(dt.getTime())) return dt.toISOString().slice(0, 10);
+  }
+
+  const s = String(raw).trim().replace(/^["']|["']$/g, "");
   if (!s) return null;
 
   // YYYY-MM-DD
@@ -55,7 +65,7 @@ function parseFlexibleDate(raw: string): string | null {
     return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
   }
 
-  // DD-MM-YYYY or DD/MM/YYYY
+  // DD-MM-YYYY or DD/MM/YYYY (Groww standard: "11-11-2026 11:36 AM")
   m = s.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
   if (m) {
     return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
@@ -75,14 +85,17 @@ function parseFlexibleDate(raw: string): string | null {
   return null;
 }
 
-function cleanNumeric(raw: string): number {
-  const cleaned = raw.replace(/[₹,\s]/g, "").replace(/^\((.*)\)$/, "-$1");
+function cleanNumeric(raw: unknown): number {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : NaN;
+  const cleaned = String(raw ?? "")
+    .replace(/[₹,\s]/g, "")
+    .replace(/^\((.*)\)$/, "-$1");
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : NaN;
 }
 
-function normalizeSymbol(raw: string): string {
-  return raw
+function normalizeSymbol(raw: unknown): string {
+  return String(raw ?? "")
     .trim()
     .toUpperCase()
     .replace(/^(NSE|BSE):/, "")
@@ -90,25 +103,19 @@ function normalizeSymbol(raw: string): string {
 }
 
 /**
- * Parses Groww Order History / Equity Tradebook CSV exports into normalized Buy/Sell transactions.
- * Auto-detects header row even when Groww prepends account summary lines at the top of the report.
+ * Core table-row parser shared by both Excel (.xlsx/.xls) and CSV/TSV Groww Order History files.
+ * Matches Groww's exact report columns:
+ * Stock name | Symbol | ISIN | Type | Quantity | Value | Exchange | Exchange Order Id | Execution date and time | Order status
  */
-export function parseGrowwTradeCsv(
-  csvText: string,
-  liveQuotes: Record<string, LiveStockQuote>
+export function parseGrowwTradeRows(
+  rows: string[][],
+  liveQuotes: Record<string, LiveStockQuote>,
+  sourceLabel: "Excel" | "CSV" = "Excel"
 ): ParsedGrowwCsvResult {
-  const lines = csvText
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  if (lines.length < 2) {
+  if (rows.length < 2) {
     return { transactions: [], skippedRows: 0, warnings: ["File appears empty."] };
   }
 
-  // Build reverse lookup by company name -> NSE symbol
   const symByName = new Map<string, string>();
   for (const q of Object.values(liveQuotes)) {
     if (q.company_name) {
@@ -116,13 +123,11 @@ export function parseGrowwTradeCsv(
     }
   }
 
-  const delimiter = lines[0].includes("\t") && !lines[0].includes(",") ? "\t" : ",";
-
-  // Find header row (Groww reports sometimes have 3-10 metadata rows before the actual table header)
+  // Auto-detect header row (Groww reports have Name / UCC / Date range in rows 1-5, headers in row 6)
   let headerIdx = -1;
   let headers: string[] = [];
-  for (let i = 0; i < Math.min(lines.length, 25); i++) {
-    const cols = splitCsvLine(lines[i], delimiter).map((c) => c.toLowerCase());
+  for (let i = 0; i < Math.min(rows.length, 30); i++) {
+    const cols = rows[i].map((c) => String(c ?? "").trim().toLowerCase());
     const hasStock = cols.some((c) => c.includes("symbol") || c.includes("stock") || c.includes("scrip"));
     const hasQty = cols.some((c) => c.includes("qty") || c.includes("quantity") || c.includes("shares"));
     const hasType = cols.some((c) => c.includes("type") || c.includes("action") || c.includes("buy/sell"));
@@ -138,7 +143,7 @@ export function parseGrowwTradeCsv(
       transactions: [],
       skippedRows: 0,
       warnings: [
-        "Could not detect Groww CSV columns. Expected columns like Stock/Symbol, Type (Buy/Sell), Quantity, Price/Value, and Execution Date.",
+        "Could not detect Groww columns. Expected headers like Stock name, Symbol, Type, Quantity, Value/Price, and Execution date and time.",
       ],
     };
   }
@@ -154,26 +159,26 @@ export function parseGrowwTradeCsv(
   const idxValue = colIdx(["value", "amount", "total"]);
   const idxDate = colIdx(["execution date", "trade date", "order date", "date"]);
   const idxStatus = colIdx(["order status", "status"]);
-  const idxOrderId = colIdx(["order id", "trade id", "exchange order"]);
+  const idxOrderId = colIdx(["exchange order id", "order id", "trade id", "exchange order"]);
 
   const transactions: PortfolioTransaction[] = [];
   const warnings: string[] = [];
   let skippedRows = 0;
 
-  for (let i = headerIdx + 1; i < lines.length; i++) {
-    const cols = splitCsvLine(lines[i], delimiter);
-    if (cols.length < 3) continue;
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const cols = rows[i];
+    if (!cols || cols.filter((c) => String(c ?? "").trim() !== "").length < 3) continue;
 
     if (idxStatus >= 0) {
-      const st = (cols[idxStatus] || "").toLowerCase();
+      const st = String(cols[idxStatus] ?? "").trim().toLowerCase();
       if (st && !st.includes("exec") && !st.includes("comp") && !st.includes("fill") && !st.includes("succ")) {
         skippedRows++;
         continue;
       }
     }
 
-    const rawSym = idxSymbol >= 0 ? cols[idxSymbol] || "" : "";
-    const rawName = idxName >= 0 ? cols[idxName] || "" : "";
+    const rawSym = idxSymbol >= 0 ? String(cols[idxSymbol] ?? "") : "";
+    const rawName = idxName >= 0 ? String(cols[idxName] ?? "") : "";
 
     let symbol = normalizeSymbol(rawSym);
     if (!symbol && rawName) {
@@ -182,7 +187,6 @@ export function parseGrowwTradeCsv(
       if (exactMatch) {
         symbol = exactMatch;
       } else {
-        // Try prefix/substring lookup against NSE quotes
         const fuzzy = Object.values(liveQuotes).find(
           (q) =>
             q.symbol === normalizeSymbol(rawName) ||
@@ -198,20 +202,20 @@ export function parseGrowwTradeCsv(
       continue;
     }
 
-    const rawType = (idxType >= 0 ? cols[idxType] || "" : "Buy").trim().toLowerCase();
+    const rawType = (idxType >= 0 ? String(cols[idxType] ?? "") : "Buy").trim().toLowerCase();
     const action: TransactionAction = rawType.startsWith("s") ? "Sell" : "Buy";
 
-    const qty = idxQty >= 0 ? Math.abs(cleanNumeric(cols[idxQty] || "")) : NaN;
-    let price = idxPrice >= 0 ? Math.abs(cleanNumeric(cols[idxPrice] || "")) : NaN;
+    const qty = idxQty >= 0 ? Math.abs(cleanNumeric(cols[idxQty])) : NaN;
+    let price = idxPrice >= 0 ? Math.abs(cleanNumeric(cols[idxPrice])) : NaN;
     if ((!Number.isFinite(price) || price <= 0) && idxValue >= 0 && Number.isFinite(qty) && qty > 0) {
-      const val = Math.abs(cleanNumeric(cols[idxValue] || ""));
+      const val = Math.abs(cleanNumeric(cols[idxValue]));
       if (Number.isFinite(val) && val > 0) {
         price = val / qty;
       }
     }
 
     const dateStr =
-      (idxDate >= 0 ? parseFlexibleDate(cols[idxDate] || "") : null) ||
+      (idxDate >= 0 ? parseFlexibleDate(cols[idxDate]) : null) ||
       new Date().toISOString().slice(0, 10);
 
     if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) {
@@ -219,28 +223,78 @@ export function parseGrowwTradeCsv(
       continue;
     }
 
-    const orderRef = idxOrderId >= 0 ? (cols[idxOrderId] || "").trim() : "";
-    const displayName =
-      liveQuotes[symbol]?.company_name || rawName.trim() || symbol;
+    const orderRef = idxOrderId >= 0 ? String(cols[idxOrderId] ?? "").trim() : "";
+    const displayName = liveQuotes[symbol]?.company_name || rawName.trim() || symbol;
 
     transactions.push({
       id: orderRef
-        ? `groww_csv_${orderRef}`
-        : `groww_csv_${symbol}_${dateStr}_${action}_${qty}_${price.toFixed(2)}`,
+        ? `groww_file_${orderRef}`
+        : `groww_file_${symbol}_${dateStr}_${action}_${qty}_${price.toFixed(2)}`,
       symbol,
       name: displayName,
       date: dateStr,
       action,
       shares: Math.round(qty * 1000) / 1000,
       price: Number(price.toFixed(2)),
-      notes: orderRef ? `Groww CSV · ${orderRef}` : "Imported from Groww CSV",
+      notes: orderRef
+        ? `Groww ${sourceLabel} · #${orderRef.slice(-8)}`
+        : `Imported from Groww ${sourceLabel}`,
     });
   }
 
   if (transactions.length === 0 && warnings.length === 0) {
-    warnings.push("No executed Buy/Sell rows found in this CSV.");
+    warnings.push("No executed Buy/Sell rows found in this file.");
   }
 
   return { transactions, skippedRows, warnings };
 }
 
+export function parseGrowwTradeCsv(
+  csvText: string,
+  liveQuotes: Record<string, LiveStockQuote>
+): ParsedGrowwCsvResult {
+  const lines = csvText
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length < 2) {
+    return { transactions: [], skippedRows: 0, warnings: ["File appears empty."] };
+  }
+  const delimiter = lines[0].includes("\t") && !lines[0].includes(",") ? "\t" : ",";
+  const rows = lines.map((l) => splitCsvLine(l, delimiter));
+  return parseGrowwTradeRows(rows, liveQuotes, "CSV");
+}
+
+/**
+ * Parses an uploaded Groww Order History file in .xlsx, .xls, .csv, or .tsv format.
+ */
+export async function parseGrowwTradeFile(
+  file: File,
+  liveQuotes: Record<string, LiveStockQuote>
+): Promise<ParsedGrowwCsvResult> {
+  const ext = file.name.toLowerCase().split(".").pop() || "";
+  if (ext === "xlsx" || ext === "xls") {
+    const buffer = await file.arrayBuffer();
+    const wb = XLSX.read(buffer, { type: "array" });
+    const firstSheetName = wb.SheetNames[0];
+    if (!firstSheetName) {
+      return { transactions: [], skippedRows: 0, warnings: ["Excel workbook has no sheets."] };
+    }
+    const sheet = wb.Sheets[firstSheetName];
+    const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: false,
+      defval: "",
+    });
+    const rows = rawRows.map((r) =>
+      Array.isArray(r) ? r.map((cell) => String(cell ?? "").trim()) : []
+    );
+    return parseGrowwTradeRows(rows, liveQuotes, "Excel");
+  }
+
+  const text = await file.text();
+  return parseGrowwTradeCsv(text, liveQuotes);
+}
