@@ -342,7 +342,7 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                     """
                 ).fetchall()
             ]
-            q_cache = refresh_quarterly_cache_batch(priority_q_syms, max_fetch=180, max_workers=4)
+            q_cache = refresh_quarterly_cache_batch(priority_q_syms, max_fetch=3000, max_workers=16)
             if q_cache:
                 q_rows = [
                     (

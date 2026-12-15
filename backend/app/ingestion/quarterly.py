@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import httpx
+import yfinance as yf
 
 from app.config import DATA_DIR
 
@@ -212,15 +213,128 @@ def fetch_quarterly_for_symbol(symbol: str, client: httpx.Client) -> Tuple[str, 
     return sym, best, last_status
 
 
+def fetch_quarterly_yfinance_symbol(symbol: str) -> Tuple[str, Optional[dict]]:
+    """
+    Fast parallel fetcher for last 4-5 quarters of Revenue & PAT via Yahoo Finance (.NS).
+    Computes exact sequential QoQ growth for the last 2 consecutive quarters so the
+    Screener's 'PAT Growth (Last 2Q QoQ) >= X%' filter covers the entire NSE universe.
+    """
+    sym = symbol.strip().upper()
+    try:
+        tk = yf.Ticker(f"{sym}.NS")
+        q = tk.quarterly_income_stmt
+        if q is None or q.empty:
+            return sym, None
+
+        pat_row = None
+        for key in (
+            "Net Income",
+            "Net Income Common Stockholders",
+            "Net Income Including Noncontrolling Interests",
+            "Net Income Continuous Operations",
+        ):
+            if key in q.index:
+                pat_row = q.loc[key]
+                break
+
+        rev_row = None
+        for key in ("Total Revenue", "Operating Revenue"):
+            if key in q.index:
+                rev_row = q.loc[key]
+                break
+
+        if pat_row is None and rev_row is None:
+            return sym, None
+
+        pts = []
+        for col in q.columns:
+            try:
+                dt = col.to_pydatetime() if hasattr(col, "to_pydatetime") else datetime.fromisoformat(str(col)[:10])
+            except Exception:
+                continue
+            pat_val = None
+            if pat_row is not None:
+                raw_p = pat_row.get(col)
+                if raw_p is not None and raw_p == raw_p:
+                    pat_val = round(float(raw_p) / 1e7, 2)
+            rev_val = None
+            if rev_row is not None:
+                raw_r = rev_row.get(col)
+                if raw_r is not None and raw_r == raw_r:
+                    rev_val = round(float(raw_r) / 1e7, 2)
+            if pat_val is not None or rev_val is not None:
+                pts.append((dt, dt.strftime("%b %Y"), rev_val, pat_val))
+
+        if len(pts) < 2:
+            return sym, None
+
+        # Sort chronologically ascending
+        pts.sort(key=lambda x: x[0])
+
+        quarters = []
+        for i, (dt, label, rev_cur, pat_cur) in enumerate(pts):
+            rev_qoq = None
+            pat_qoq = None
+            if i >= 1:
+                prev_dt, _, rev_prev, pat_prev = pts[i - 1]
+                gap_days = (dt - prev_dt).days
+                # Only compute sequential QoQ when adjacent reports are ~1 quarter apart (50-135 days)
+                if 50 <= gap_days <= 135:
+                    rev_qoq = _compute_yoy_pct(rev_cur, rev_prev, require_positive_cur=False)
+                    pat_qoq = _compute_yoy_pct(pat_cur, pat_prev, require_positive_cur=False)
+            quarters.append(
+                {
+                    "q": label,
+                    "rev": rev_cur,
+                    "rev_yoy": rev_qoq,
+                    "pat": pat_cur,
+                    "pat_yoy": pat_qoq,
+                }
+            )
+
+        latest_q = quarters[-1]
+        prev_q = quarters[-2] if len(quarters) >= 2 else None
+
+        pat_q1 = (
+            latest_q["pat_yoy"]
+            if (latest_q["pat"] is not None and latest_q["pat"] > 0)
+            else None
+        )
+        pat_q2 = (
+            prev_q["pat_yoy"]
+            if (prev_q and prev_q["pat"] is not None and prev_q["pat"] > 0)
+            else None
+        )
+        pat_2q_min = (
+            round(min(pat_q1, pat_q2), 1)
+            if (pat_q1 is not None and pat_q2 is not None)
+            else None
+        )
+
+        return sym, {
+            "latest_quarter": latest_q["q"],
+            "rev_yoy_q1": latest_q["rev_yoy"],
+            "pat_yoy_q1": pat_q1,
+            "pat_yoy_q2": pat_q2,
+            "pat_yoy_2q_min": pat_2q_min,
+            "quarters": quarters[-8:],
+            "source": "yfinance",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    except Exception:
+        return sym, None
+
+
 def refresh_quarterly_cache_batch(
     priority_symbols: List[str],
-    max_fetch: int = 250,
-    max_workers: int = 4,
+    max_fetch: int = 3000,
+    max_workers: int = 16,
     ttl_days: int = QUARTERLY_TTL_DAYS,
 ) -> Dict[str, dict]:
     """
-    Politely refreshes stale/missing symbols from Screener.in into quarterly_fundamentals.json.
-    Backs off cleanly if rate-limited (HTTP 429) while persisting all progress.
+    Fast parallel quarterly PAT & Revenue cache refresher across all NSE equities using
+    Yahoo Finance quarterly income statements (21-day TTL). Preserves richer 8-quarter
+    Screener.in entries when already fresh.
     """
     cache = load_quarterly_cache()
     cutoff = datetime.now(timezone.utc) - timedelta(days=ttl_days)
@@ -236,7 +350,7 @@ def refresh_quarterly_cache_batch(
         if existing and existing.get("updated_at"):
             try:
                 dt = datetime.fromisoformat(existing["updated_at"].replace("Z", "+00:00"))
-                if dt > cutoff and existing.get("quarters"):
+                if dt > cutoff and existing.get("latest_quarter"):
                     continue
             except Exception:
                 pass
@@ -248,41 +362,31 @@ def refresh_quarterly_cache_batch(
         logger.info("Quarterly fundamentals cache is up-to-date (%d symbols cached).", len(cache))
         return cache
 
-    logger.info("Refreshing Screener.in quarterly Revenue & PAT for %d symbols...", len(to_fetch))
-    rate_limit_hits = 0
+    logger.info("Fetching quarterly Revenue & PAT via yfinance for %d NSE symbols (%d workers)...", len(to_fetch), max_workers)
     fetched_ok = 0
+    done = 0
 
-    with httpx.Client(headers=_HEADERS, timeout=15.0) as client:
-        # Gentle sequential/low-concurrency pacing (~35 req/min) to respect Screener.in limits
-        for idx, sym in enumerate(to_fetch):
-            if rate_limit_hits >= 3:
-                logger.warning(
-                    "Screener.in rate limit encountered; saving %d fetched stocks and stopping batch.",
-                    fetched_ok,
-                )
-                break
-            sym_out, parsed, status = fetch_quarterly_for_symbol(sym, client)
-            if status == 429:
-                rate_limit_hits += 1
-                logger.info("HTTP 429 on %s — backing off 15s (hit %d/3)...", sym_out, rate_limit_hits)
-                time.sleep(15.0)
-                # Retry once after backoff
-                sym_out, parsed, status = fetch_quarterly_for_symbol(sym, client)
-                if status == 429:
-                    rate_limit_hits += 1
-                    continue
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = {pool.submit(fetch_quarterly_yfinance_symbol, sym): sym for sym in to_fetch}
+        for fut in as_completed(futs):
+            done += 1
+            sym_out, parsed = fut.result()
             if parsed:
+                existing = cache.get(sym_out)
+                # Preserve existing 8-quarter Screener.in array if present, while updating latest summary
+                if existing and existing.get("source") != "yfinance" and len(existing.get("quarters", [])) >= 8:
+                    parsed["quarters"] = existing["quarters"]
                 cache[sym_out] = parsed
                 fetched_ok += 1
-            if (idx + 1) % 25 == 0:
+            if done % 250 == 0 or done == len(to_fetch):
                 save_quarterly_cache(cache)
                 logger.info(
-                    "Quarterly fundamentals progress: %d/%d fetched (%d total cached)",
-                    fetched_ok,
+                    "Quarterly PAT progress: %d/%d processed (%d valid, %d total cached)",
+                    done,
                     len(to_fetch),
+                    fetched_ok,
                     len(cache),
                 )
-            time.sleep(1.5)
 
     save_quarterly_cache(cache)
     logger.info("Quarterly fundamentals sync complete: +%d updated (%d total cached)", fetched_ok, len(cache))

@@ -292,12 +292,13 @@ def export_all_static_data() -> None:
                 for r in grp.itertuples(index=False)
             ]
             q_entry = q_cache.get(str(sym))
+            q_list = q_entry.get("quarters", []) if q_entry else []
             payload = {
                 **meta,
                 "in_watchlist": False,
                 "latest_date": str(latest_date)[:10],
                 "series": series,
-                **({"quarters": q_entry.get("quarters", [])} if q_entry and q_entry.get("quarters") else {}),
+                **({"quarters": q_list} if len(q_list) >= 8 else {}),
             }
             # Filename uses exact uppercase symbol (URL-safe on NSE except '&' which works on Linux/Windows/Vercel)
             _write_json(STOCKS_DIR / f"{sym}.json", payload)
