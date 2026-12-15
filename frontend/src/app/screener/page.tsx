@@ -39,12 +39,15 @@ interface ScreenerFilters {
   industry: string;
   rs_min: string;
   rs_max: string;
+  rs3m_min: string;
+  rs3m_max: string;
   mrs_min: string;
   mrs_max: string;
   mcap_min: string;
   mcap_max: string;
   pe_min: string;
   pe_max: string;
+  pat_growth_2q_min: string;
   dma200_pos: "any" | "above" | "below";
   dma200_dist_min: string;
   dma200_dist_max: string;
@@ -63,12 +66,15 @@ const DEFAULT_FILTERS: ScreenerFilters = {
   industry: "ALL",
   rs_min: "",
   rs_max: "",
+  rs3m_min: "",
+  rs3m_max: "",
   mrs_min: "",
   mrs_max: "",
   mcap_min: "",
   mcap_max: "",
   pe_min: "",
   pe_max: "",
+  pat_growth_2q_min: "",
   dma200_pos: "any",
   dma200_dist_min: "",
   dma200_dist_max: "",
@@ -81,26 +87,42 @@ const DEFAULT_FILTERS: ScreenerFilters = {
   action: "",
 };
 
-const PRESETS: Array<{ label: string; description: string; patch: Partial<ScreenerFilters> }> = [
+const PRESETS: Array<{ label: string; description: string; patch: Partial<ScreenerFilters>; sortBy?: string }> = [
   {
-    label: "RS Leaders",
-    description: "RS 80+, Above 200 DMA, Avg Turnover ≥ ₹10 Cr",
+    label: "RS Leaders (12M)",
+    description: "12M IBD RS 80+, Above 200 DMA, Avg Turnover ≥ ₹10 Cr",
     patch: { rs_min: "80", dma200_pos: "above", turnover_min: "10" },
+    sortBy: "rs_rating",
+  },
+  {
+    label: "3M RS Swing Leaders",
+    description: "3-Month RS (63D) 85+, Above 200 DMA, Avg Turnover ≥ ₹10 Cr",
+    patch: { rs3m_min: "85", dma200_pos: "above", turnover_min: "10" },
+    sortBy: "rs_3m_rating",
+  },
+  {
+    label: "2Q Profit Growth (25%+)",
+    description: "PAT YoY Growth ≥ 25% in BOTH of last 2 quarters + 3M RS 70+",
+    patch: { pat_growth_2q_min: "25", rs3m_min: "70" },
+    sortBy: "pat_yoy_2q_min",
   },
   {
     label: "Stage-2 Momentum",
     description: "Close > 50 > 150 > 200 DMA, RS 75+, Mansfield RS > 0",
     patch: { stage2_only: true, rs_min: "75", mrs_min: "0", turnover_min: "10" },
+    sortBy: "rs_rating",
   },
   {
     label: "Large & Mid Leaders",
     description: "MCap ≥ ₹5,000 Cr, RS 80+, Above 200 DMA",
     patch: { mcap_min: "5000", rs_min: "80", dma200_pos: "above" },
+    sortBy: "rs_rating",
   },
   {
     label: "Tight to 200 DMA",
     description: "0% to +12% above 200 DMA, RS 70+, Turnover ≥ ₹5 Cr",
     patch: { dma200_pos: "above", dma200_dist_min: "0", dma200_dist_max: "12", rs_min: "70", turnover_min: "5" },
+    sortBy: "rs_rating",
   },
 ];
 
@@ -130,9 +152,11 @@ function summarizeFilters(f: ScreenerFilters): string {
   const parts: string[] = [f.universe];
   if (f.industry && f.industry !== "ALL") parts.push(f.industry);
   if (f.rs_min || f.rs_max) parts.push(`RS ${f.rs_min || "1"}–${f.rs_max || "99"}`);
+  if (f.rs3m_min || f.rs3m_max) parts.push(`3M RS ${f.rs3m_min || "1"}–${f.rs3m_max || "99"}`);
   if (f.mrs_min || f.mrs_max) parts.push(`MRS ${f.mrs_min || "-∞"}..${f.mrs_max || "+∞"}`);
   if (f.mcap_min || f.mcap_max) parts.push(`MCap ₹${f.mcap_min || "0"}–${f.mcap_max || "∞"}Cr`);
   if (f.pe_min || f.pe_max) parts.push(`P/E ${f.pe_min || "0"}–${f.pe_max || "∞"}`);
+  if (f.pat_growth_2q_min) parts.push(`PAT 2Q ≥ ${f.pat_growth_2q_min}%`);
   if (f.dma200_pos !== "any") parts.push(`${f.dma200_pos === "above" ? ">" : "<"}200 DMA`);
   if (f.dma200_dist_min || f.dma200_dist_max) {
     parts.push(`200D dist ${f.dma200_dist_min || "-∞"}%..${f.dma200_dist_max || "+∞"}%`);
@@ -336,12 +360,15 @@ function ScreenerContent() {
       industry: filters.industry !== "ALL" ? filters.industry : undefined,
       rs_min: filters.rs_min || undefined,
       rs_max: filters.rs_max || undefined,
+      rs3m_min: filters.rs3m_min || undefined,
+      rs3m_max: filters.rs3m_max || undefined,
       mrs_min: filters.mrs_min || undefined,
       mrs_max: filters.mrs_max || undefined,
       mcap_min: filters.mcap_min || undefined,
       mcap_max: filters.mcap_max || undefined,
       pe_min: filters.pe_min || undefined,
       pe_max: filters.pe_max || undefined,
+      pat_growth_2q_min: filters.pat_growth_2q_min || undefined,
       dma200_pos: filters.dma200_pos !== "any" ? filters.dma200_pos : undefined,
       dma200_dist_min: filters.dma200_dist_min || undefined,
       dma200_dist_max: filters.dma200_dist_max || undefined,
@@ -381,12 +408,16 @@ function ScreenerContent() {
     setPage(1);
   };
 
-  const applyPreset = (patch: Partial<ScreenerFilters>) => {
+  const applyPreset = (patch: Partial<ScreenerFilters>, presetSort?: string) => {
     setFilters((prev) => ({
       ...DEFAULT_FILTERS,
       universe: prev.universe,
       ...patch,
     }));
+    if (presetSort) {
+      setSortBy(presetSort);
+      setSortDir("desc");
+    }
     setActiveSavedId(null);
     setPage(1);
   };
@@ -489,7 +520,10 @@ function ScreenerContent() {
         return (b.mansfield_rs ?? -999) - (a.mansfield_rs ?? -999);
       });
 
-      const rsVals = sortedItems.map((x) => x.rs_rating).filter((x): x is number => x !== null);
+      const use3m = sortBy === "rs_3m_rating" || Boolean(filters.rs3m_min || filters.rs3m_max);
+      const rsVals = sortedItems
+        .map((x) => (use3m ? (x.rs_3m_rating ?? x.rs_rating) : x.rs_rating))
+        .filter((x): x is number => x !== null && x !== undefined);
       const mrsVals = sortedItems.map((x) => x.mansfield_rs).filter((x): x is number => x !== null);
       const avgRs = rsVals.length ? rsVals.reduce((s, v) => s + v, 0) / rsVals.length : null;
       const avgMrs = mrsVals.length ? mrsVals.reduce((s, v) => s + v, 0) / mrsVals.length : null;
@@ -527,7 +561,7 @@ function ScreenerContent() {
     });
 
     return groups;
-  }, [groupByIndustry, data?.items, sortBy, sortDir, groupSortBy]);
+  }, [groupByIndustry, data?.items, sortBy, sortDir, groupSortBy, filters.rs3m_min, filters.rs3m_max]);
 
   const toggleGroupCollapse = (industry: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [industry]: !prev[industry] }));
@@ -639,7 +673,7 @@ function ScreenerContent() {
             <button
               key={p.label}
               title={p.description}
-              onClick={() => applyPreset(p.patch)}
+              onClick={() => applyPreset(p.patch, p.sortBy)}
               className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 shadow-sm transition hover:border-[#1e3a8a] hover:text-[#1e3a8a] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-400 dark:hover:text-blue-300"
             >
               {p.label}
@@ -837,6 +871,50 @@ function ScreenerContent() {
               <div>
                 <div className="flex items-center justify-between">
                   <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    3M RS Rating (63D)
+                  </label>
+                  <div className="flex gap-1">
+                    {["70", "80", "90"].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => {
+                          updateFilter("rs3m_min", v);
+                          setSortBy("rs_3m_rating");
+                          setSortDir("desc");
+                        }}
+                        className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#1e3a8a] hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                      >
+                        {v}+
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    placeholder="Min 3M RS"
+                    value={filters.rs3m_min}
+                    onChange={(e) => updateFilter("rs3m_min", e.target.value)}
+                    className="w-full rounded-lg border border-blue-200 bg-blue-50/30 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-blue-900 dark:bg-blue-950/30"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    placeholder="Max (99)"
+                    value={filters.rs3m_max}
+                    onChange={(e) => updateFilter("rs3m_max", e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     Mansfield RS (vs N500)
                   </label>
                   <button
@@ -946,6 +1024,37 @@ function ScreenerContent() {
                     className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label
+                    className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400"
+                    title="Filters stocks that were profitable AND grew PAT YoY by at least this % in BOTH of the last 2 quarters"
+                  >
+                    PAT Growth (Last 2Q) %
+                  </label>
+                  <div className="flex gap-1">
+                    {["15", "25", "50"].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => updateFilter("pat_growth_2q_min", v)}
+                        className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      >
+                        ≥{v}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  step="5"
+                  placeholder="Min YoY % in BOTH last 2Q (e.g. 20)"
+                  value={filters.pat_growth_2q_min}
+                  onChange={(e) => updateFilter("pat_growth_2q_min", e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-emerald-200 bg-emerald-50/30 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-emerald-600 dark:border-emerald-900 dark:bg-emerald-950/30"
+                />
               </div>
             </div>
 
@@ -1102,7 +1211,9 @@ function ScreenerContent() {
                 <SortHeader col="close" label="Price (₹)" />
                 <SortHeader col="pct_change_1d" label="1D %" />
                 <SortHeader col="rs_rating" label="IBD RS" />
+                <SortHeader col="rs_3m_rating" label="3M RS" />
                 <SortHeader col="mansfield_rs" label="Mansfield RS" />
+                <SortHeader col="pat_yoy_2q_min" label="PAT 2Q %" />
                 <SortHeader col="market_cap_cr" label="Market Cap" />
                 <SortHeader col="pe_ratio" label="P/E" />
                 <SortHeader col="dma_200" label="200 DMA" />
@@ -1116,14 +1227,14 @@ function ScreenerContent() {
             <tbody className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
               {loading && !data ? (
                 <tr>
-                  <td colSpan={14} className="py-12 text-center text-slate-400">
+                  <td colSpan={16} className="py-12 text-center text-slate-400">
                     Loading NSE screener...
                   </td>
                 </tr>
               ) : !data || data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={14} className="py-12 text-center text-slate-400">
-                    No stocks match the current filters. Try relaxing RS, Market Cap, P/E, or Turnover thresholds.
+                  <td colSpan={16} className="py-12 text-center text-slate-400">
+                    No stocks match the current filters. Try relaxing RS, PAT Growth, Market Cap, P/E, or Turnover thresholds.
                   </td>
                 </tr>
               ) : groupByIndustry ? (
@@ -1135,7 +1246,7 @@ function ScreenerContent() {
                         onClick={() => toggleGroupCollapse(grp.industry)}
                         className="cursor-pointer border-y border-slate-200/80 bg-slate-50/95 transition hover:bg-slate-100/90 dark:border-slate-700/80 dark:bg-slate-800/70 dark:hover:bg-slate-800"
                       >
-                        <td colSpan={14} className="px-3 py-2">
+                        <td colSpan={16} className="px-3 py-2">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                               {collapsed ? (
@@ -1265,6 +1376,15 @@ function ScreenerContent() {
                                 {st.rs_rating ?? "—"}
                               </span>
                             </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                              <span
+                                className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-bold ${getRsBadgeClass(
+                                  st.rs_3m_rating ?? null
+                                )}`}
+                              >
+                                {st.rs_3m_rating ?? "—"}
+                              </span>
+                            </td>
                             <td
                               className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
                                 (st.mansfield_rs ?? 0) >= 0
@@ -1275,6 +1395,34 @@ function ScreenerContent() {
                               {st.mansfield_rs !== null
                                 ? `${st.mansfield_rs > 0 ? "+" : ""}${st.mansfield_rs.toFixed(1)}`
                                 : "—"}
+                            </td>
+                            <td
+                              className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
+                              title={
+                                st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined
+                                  ? `Latest (${st.latest_quarter || "Q1"}): ${st.pat_yoy_q1 > 0 ? "+" : ""}${st.pat_yoy_q1.toFixed(1)}% · Prior Q2: ${st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined ? `${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(1)}%` : "—"}`
+                                  : "Open stock chart to load live 8Q Revenue & PAT"
+                              }
+                            >
+                              {st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined ? (
+                                <span
+                                  className={`font-semibold ${
+                                    (st.pat_yoy_2q_min ?? -1) > 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : (st.pat_yoy_q1 ?? 0) >= 0
+                                        ? "text-slate-700 dark:text-slate-300"
+                                        : "text-rose-600 dark:text-rose-400"
+                                  }`}
+                                >
+                                  {st.pat_yoy_q1 > 0 ? "+" : ""}
+                                  {st.pat_yoy_q1.toFixed(0)}%
+                                  {st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined
+                                    ? ` / ${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(0)}%`
+                                    : ""}
+                                </span>
+                              ) : (
+                                <span className="text-slate-300 dark:text-slate-600">—</span>
+                              )}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-700 dark:text-slate-200">
                               {formatCrores(st.market_cap_cr, 0)}
@@ -1396,6 +1544,11 @@ function ScreenerContent() {
                         {st.rs_rating ?? "—"}
                       </span>
                     </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                      <span className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-bold ${getRsBadgeClass(st.rs_3m_rating ?? null)}`}>
+                        {st.rs_3m_rating ?? "—"}
+                      </span>
+                    </td>
                     <td
                       className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${
                         (st.mansfield_rs ?? 0) >= 0
@@ -1406,6 +1559,34 @@ function ScreenerContent() {
                       {st.mansfield_rs !== null
                         ? `${st.mansfield_rs > 0 ? "+" : ""}${st.mansfield_rs.toFixed(1)}`
                         : "—"}
+                    </td>
+                    <td
+                      className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
+                      title={
+                        st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined
+                          ? `Latest (${st.latest_quarter || "Q1"}): ${st.pat_yoy_q1 > 0 ? "+" : ""}${st.pat_yoy_q1.toFixed(1)}% · Prior Q2: ${st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined ? `${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(1)}%` : "—"}`
+                          : "Open stock chart to load live 8Q Revenue & PAT"
+                      }
+                    >
+                      {st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined ? (
+                        <span
+                          className={`font-semibold ${
+                            (st.pat_yoy_2q_min ?? -1) > 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : (st.pat_yoy_q1 ?? 0) >= 0
+                                ? "text-slate-700 dark:text-slate-300"
+                                : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {st.pat_yoy_q1 > 0 ? "+" : ""}
+                          {st.pat_yoy_q1.toFixed(0)}%
+                          {st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined
+                            ? ` / ${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(0)}%`
+                            : ""}
+                        </span>
+                      ) : (
+                        <span className="text-slate-300 dark:text-slate-600">—</span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-700 dark:text-slate-200">
                       {formatCrores(st.market_cap_cr, 0)}

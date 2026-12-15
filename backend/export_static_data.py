@@ -14,6 +14,7 @@ from typing import Dict, List
 from app.config import BASE_DIR, UNIVERSES
 from app.db import get_connection, get_latest_complete_trade_date
 from app.ingestion.groww import resolve_groww_slug
+from app.ingestion.quarterly import load_quarterly_cache
 from app.routers.industries import get_industries_overview
 from app.routers.market_health import get_market_health, get_todays_action
 from app.routers.utils import clean_int, clean_num
@@ -98,6 +99,7 @@ def export_all_static_data() -> None:
 
         # 4. Full Screener dataset (latest trade date for all loaded NSE stocks)
         logger.info("Exporting full NSE Screener snapshot...")
+        q_cache = load_quarterly_cache()
         screener_df = con.execute(
             """
             SELECT
@@ -108,9 +110,15 @@ def export_all_static_data() -> None:
                 m.close,
                 m.pct_change_1d,
                 m.rs_rating,
+                m.rs_3m_rating,
                 m.mansfield_rs,
                 m.market_cap_cr,
                 s.pe_ratio,
+                s.pat_yoy_q1,
+                s.pat_yoy_q2,
+                s.pat_yoy_2q_min,
+                s.rev_yoy_q1,
+                s.latest_quarter,
                 m.dma_20,
                 m.dma_50,
                 m.ema_50,
@@ -156,9 +164,15 @@ def export_all_static_data() -> None:
                 "close": clean_num(r.close, 2),
                 "pct_change_1d": clean_num(r.pct_change_1d, 2),
                 "rs_rating": clean_int(r.rs_rating),
+                "rs_3m_rating": clean_int(r.rs_3m_rating),
                 "mansfield_rs": clean_num(r.mansfield_rs, 2),
                 "market_cap_cr": clean_num(r.market_cap_cr, 1),
                 "pe_ratio": clean_num(r.pe_ratio, 2),
+                "pat_yoy_q1": clean_num(r.pat_yoy_q1, 1),
+                "pat_yoy_q2": clean_num(r.pat_yoy_q2, 1),
+                "pat_yoy_2q_min": clean_num(r.pat_yoy_2q_min, 1),
+                "rev_yoy_q1": clean_num(r.rev_yoy_q1, 1),
+                "latest_quarter": r.latest_quarter if isinstance(r.latest_quarter, str) else None,
                 "dma_20": clean_num(r.dma_20, 2),
                 "dma_50": clean_num(r.dma_50, 2),
                 "dma_150": clean_num(r.dma_150, 2),
@@ -189,9 +203,15 @@ def export_all_static_data() -> None:
                     "close": clean_num(r.close, 2),
                     "pct_change_1d": clean_num(r.pct_change_1d, 2),
                     "rs_rating": clean_int(r.rs_rating),
+                    "rs_3m_rating": clean_int(r.rs_3m_rating),
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
                     "market_cap_cr": clean_num(r.market_cap_cr, 1),
                     "pe_ratio": clean_num(r.pe_ratio, 2),
+                    "pat_yoy_q1": clean_num(r.pat_yoy_q1, 1),
+                    "pat_yoy_q2": clean_num(r.pat_yoy_q2, 1),
+                    "pat_yoy_2q_min": clean_num(r.pat_yoy_2q_min, 1),
+                    "rev_yoy_q1": clean_num(r.rev_yoy_q1, 1),
+                    "latest_quarter": r.latest_quarter if isinstance(r.latest_quarter, str) else None,
                     "dma_20": clean_num(r.dma_20, 2),
                     "dma_50": clean_num(r.dma_50, 2),
                     "ema_50": clean_num(r.ema_50, 2),
@@ -271,11 +291,13 @@ def export_all_static_data() -> None:
                 }
                 for r in grp.itertuples(index=False)
             ]
+            q_entry = q_cache.get(str(sym))
             payload = {
                 **meta,
                 "in_watchlist": False,
                 "latest_date": str(latest_date)[:10],
                 "series": series,
+                **({"quarters": q_entry.get("quarters", [])} if q_entry and q_entry.get("quarters") else {}),
             }
             # Filename uses exact uppercase symbol (URL-safe on NSE except '&' which works on Linux/Windows/Vercel)
             _write_json(STOCKS_DIR / f"{sym}.json", payload)

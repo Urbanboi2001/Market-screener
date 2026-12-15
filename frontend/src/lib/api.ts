@@ -155,12 +155,15 @@ function filterAndSortStaticScreener(
   const industry = String(params.industry || "").trim();
   const rsMin = numOrNull(params.rs_min);
   const rsMax = numOrNull(params.rs_max);
+  const rs3mMin = numOrNull(params.rs3m_min);
+  const rs3mMax = numOrNull(params.rs3m_max);
   const mrsMin = numOrNull(params.mrs_min);
   const mrsMax = numOrNull(params.mrs_max);
   const mcapMin = numOrNull(params.mcap_min);
   const mcapMax = numOrNull(params.mcap_max);
   const peMin = numOrNull(params.pe_min);
   const peMax = numOrNull(params.pe_max);
+  const patGrowth2qMin = numOrNull(params.pat_growth_2q_min);
   const dma200Pos = String(params.dma200_pos || "any");
   const dma200DistMin = numOrNull(params.dma200_dist_min);
   const dma200DistMax = numOrNull(params.dma200_dist_max);
@@ -188,12 +191,15 @@ function filterAndSortStaticScreener(
     if (industry && industry.toUpperCase() !== "ALL" && it.industry !== industry) continue;
     if (rsMin !== null && (it.rs_rating === null || it.rs_rating < rsMin)) continue;
     if (rsMax !== null && (it.rs_rating === null || it.rs_rating > rsMax)) continue;
+    if (rs3mMin !== null && (it.rs_3m_rating === null || it.rs_3m_rating === undefined || it.rs_3m_rating < rs3mMin)) continue;
+    if (rs3mMax !== null && (it.rs_3m_rating === null || it.rs_3m_rating === undefined || it.rs_3m_rating > rs3mMax)) continue;
     if (mrsMin !== null && (it.mansfield_rs === null || it.mansfield_rs < mrsMin)) continue;
     if (mrsMax !== null && (it.mansfield_rs === null || it.mansfield_rs > mrsMax)) continue;
     if (mcapMin !== null && (it.market_cap_cr === null || it.market_cap_cr < mcapMin)) continue;
     if (mcapMax !== null && (it.market_cap_cr === null || it.market_cap_cr > mcapMax)) continue;
     if (peMin !== null && (it.pe_ratio === null || it.pe_ratio < peMin)) continue;
     if (peMax !== null && (it.pe_ratio === null || it.pe_ratio > peMax)) continue;
+    if (patGrowth2qMin !== null && (it.pat_yoy_2q_min === null || it.pat_yoy_2q_min === undefined || it.pat_yoy_2q_min < patGrowth2qMin)) continue;
     if (dma200Pos === "above" && (it.dma_200 === null || it.close === null || it.close <= it.dma_200)) continue;
     if (dma200Pos === "below" && (it.dma_200 === null || it.close === null || it.close >= it.dma_200)) continue;
     if (dma200DistMin !== null && (it.dist_dma_200_pct === null || it.dist_dma_200_pct < dma200DistMin)) continue;
@@ -328,9 +334,13 @@ export const api = {
       "Price (INR)",
       "1D %",
       "IBD RS Rating",
+      "3M RS Rating",
       "Mansfield RS",
       "Market Cap (Cr)",
       "P/E Ratio",
+      "PAT YoY Q1 %",
+      "PAT YoY Q2 %",
+      "PAT 2Q Min %",
       "DMA 200",
       "% vs DMA 200",
       "20D Avg Turnover (Cr)",
@@ -350,9 +360,13 @@ export const api = {
           r.close ?? "",
           r.pct_change_1d ?? "",
           r.rs_rating ?? "",
+          r.rs_3m_rating ?? "",
           r.mansfield_rs ?? "",
           r.market_cap_cr ?? "",
           r.pe_ratio ?? "",
+          r.pat_yoy_q1 ?? "",
+          r.pat_yoy_q2 ?? "",
+          r.pat_yoy_2q_min ?? "",
           r.dma_200 ?? "",
           r.dist_dma_200_pct ?? "",
           r.avg_turnover_20_cr ?? "",

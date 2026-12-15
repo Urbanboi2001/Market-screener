@@ -200,6 +200,13 @@ def compute_daily_metrics(
     rs_rating = np.where(ranks.notna(), np.round(norm_pct * 98.0) + 1.0, np.nan)
     metrics["rs_rating"] = pd.Series(rs_rating, index=metrics.index).clip(1, 99).astype("Int64")
 
+    # Cross-sectional 3-Month RS Rating (1-99 percentile of 63-day return per trade_date)
+    ranks_3m = metrics.groupby("trade_date")["ret_3m"].rank(method="average")
+    counts_3m = metrics.groupby("trade_date")["ret_3m"].transform("count")
+    norm_pct_3m = np.where(counts_3m > 1, (ranks_3m - 1.0) / (counts_3m - 1.0), 0.5)
+    rs_3m_rating = np.where(ranks_3m.notna(), np.round(norm_pct_3m * 98.0) + 1.0, np.nan)
+    metrics["rs_3m_rating"] = pd.Series(rs_3m_rating, index=metrics.index).clip(1, 99).astype("Int64")
+
     # Leaders Slipping: RS 80+ stocks closing below their 50-day EMA today
     metrics["is_leader_slipping"] = (
         (metrics["rs_rating"].fillna(0) >= 80) & metrics["_crossed_below_ema50"]
@@ -226,6 +233,7 @@ def compute_daily_metrics(
         "avg_turnover_20_cr",
         "rs_raw",
         "rs_rating",
+        "rs_3m_rating",
         "mansfield_rs",
         "ret_1m",
         "ret_3m",

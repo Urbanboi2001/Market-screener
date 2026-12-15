@@ -84,7 +84,7 @@ def get_stock_detail(symbol: str, range_period: str = Query("1Y", alias="range")
     con = get_connection(read_only=True)
     try:
         stock_row = con.execute(
-            "SELECT symbol, company_name, isin, industry, shares_outstanding, market_cap_cr, pe_ratio FROM stocks WHERE symbol = ?",
+            "SELECT symbol, company_name, isin, industry, shares_outstanding, market_cap_cr, pe_ratio, pat_yoy_q1, pat_yoy_q2, pat_yoy_2q_min, rev_yoy_q1, latest_quarter FROM stocks WHERE symbol = ?",
             [sym],
         ).fetchone()
         if not stock_row:
@@ -120,6 +120,7 @@ def get_stock_detail(symbol: str, range_period: str = Query("1Y", alias="range")
                 m.avg_turnover_20_cr,
                 m.vol_ratio_20,
                 m.rs_rating,
+                m.rs_3m_rating,
                 m.mansfield_rs,
                 m.ret_1m,
                 m.ret_3m,
@@ -178,9 +179,15 @@ def get_stock_detail(symbol: str, range_period: str = Query("1Y", alias="range")
                 "close": clean_num(latest["close"], 2),
                 "pct_change_1d": clean_num(latest["pct_change_1d"], 2),
                 "rs_rating": clean_int(latest["rs_rating"]),
+                "rs_3m_rating": clean_int(latest["rs_3m_rating"]),
                 "mansfield_rs": clean_num(latest["mansfield_rs"], 2),
                 "market_cap_cr": clean_num(latest["market_cap_cr"] or stock_row[5], 1),
                 "pe_ratio": clean_num(stock_row[6], 2),
+                "pat_yoy_q1": clean_num(stock_row[7], 1),
+                "pat_yoy_q2": clean_num(stock_row[8], 1),
+                "pat_yoy_2q_min": clean_num(stock_row[9], 1),
+                "rev_yoy_q1": clean_num(stock_row[10], 1),
+                "latest_quarter": stock_row[11],
                 "dma_20": clean_num(latest["dma_20"], 2),
                 "dma_50": clean_num(latest["dma_50"], 2),
                 "ema_50": clean_num(latest["ema_50"], 2),

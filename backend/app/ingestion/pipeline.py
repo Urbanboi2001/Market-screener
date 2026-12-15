@@ -19,6 +19,7 @@ from app.ingestion.market_data import (
     load_fundamentals_cache,
     save_fundamentals_cache,
 )
+from app.ingestion.quarterly import load_quarterly_cache, refresh_quarterly_cache_batch
 
 logger = logging.getLogger(__name__)
 
@@ -326,6 +327,78 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                     fund_cache[sym] = existing_entry
                 save_fundamentals_cache(fund_cache)
 
+            # Hydrate & gently refresh quarterly Revenue/PAT growth (Screener.in cache)
+            sync_state.update(stage="quarterly", percent=83, message="Syncing quarterly Revenue & PAT growth...")
+            priority_q_syms = [
+                r[0]
+                for r in con.execute(
+                    """
+                    SELECT DISTINCT s.symbol
+                    FROM stocks s
+                    LEFT JOIN index_constituents ic ON s.symbol = ic.symbol AND ic.index_code = 'NIFTY500'
+                    ORDER BY CASE WHEN ic.symbol IS NOT NULL THEN 0 ELSE 1 END,
+                             s.market_cap_cr DESC NULLS LAST,
+                             s.symbol ASC
+                    """
+                ).fetchall()
+            ]
+            q_cache = refresh_quarterly_cache_batch(priority_q_syms, max_fetch=180, max_workers=4)
+            if q_cache:
+                q_rows = [
+                    (
+                        vals.get("pat_yoy_q1"),
+                        vals.get("pat_yoy_q2"),
+                        vals.get("pat_yoy_2q_min"),
+                        vals.get("rev_yoy_q1"),
+                        vals.get("latest_quarter"),
+                        sym,
+                    )
+                    for sym, vals in q_cache.items()
+                    if sym in stocks_map
+                ]
+                if q_rows:
+                    con.executemany(
+                        """
+                        UPDATE stocks
+                        SET pat_yoy_q1 = ?,
+                            pat_yoy_q2 = ?,
+                            pat_yoy_2q_min = ?,
+                            rev_yoy_q1 = ?,
+                            latest_quarter = ?
+                        WHERE symbol = ?
+                        """,
+                        q_rows,
+                    )
+
+        # Always hydrate quarterly PAT columns from disk cache even in recompute mode
+        if mode == "recompute":
+            q_cache = load_quarterly_cache()
+            if q_cache:
+                q_rows = [
+                    (
+                        vals.get("pat_yoy_q1"),
+                        vals.get("pat_yoy_q2"),
+                        vals.get("pat_yoy_2q_min"),
+                        vals.get("rev_yoy_q1"),
+                        vals.get("latest_quarter"),
+                        sym,
+                    )
+                    for sym, vals in q_cache.items()
+                ]
+                if q_rows:
+                    con.executemany(
+                        """
+                        UPDATE stocks
+                        SET pat_yoy_q1 = ?,
+                            pat_yoy_q2 = ?,
+                            pat_yoy_2q_min = ?,
+                            rev_yoy_q1 = ?,
+                            latest_quarter = ?
+                        WHERE symbol = ?
+                        """,
+                        q_rows,
+                    )
+
         # 5. Recompute daily_metrics & market_breadth_daily
         sync_state.update(stage="analytics", percent=85, message="Computing RS Ratings, Mansfield RS, DMAs & Turnover...")
         all_prices = con.execute("SELECT * FROM daily_prices").fetchdf()
@@ -342,7 +415,7 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
         if not metrics_df.empty:
             con.execute("DELETE FROM daily_metrics")
             con.register("tmp_metrics", metrics_df)
-            con.execute("INSERT INTO daily_metrics SELECT * FROM tmp_metrics")
+            con.execute("INSERT INTO daily_metrics BY NAME SELECT * FROM tmp_metrics")
             con.unregister("tmp_metrics")
 
             # Also update latest market_cap_cr back on stocks table for quick display

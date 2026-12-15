@@ -91,6 +91,14 @@ export interface TodaysActionResponse {
   };
 }
 
+export interface QuarterlyMetric {
+  q: string;
+  rev: number | null;
+  rev_yoy: number | null;
+  pat: number | null;
+  pat_yoy: number | null;
+}
+
 export interface ScreenerStock {
   symbol: string;
   company_name: string;
@@ -98,9 +106,15 @@ export interface ScreenerStock {
   close: number | null;
   pct_change_1d: number | null;
   rs_rating: number | null;
+  rs_3m_rating?: number | null;
   mansfield_rs: number | null;
   market_cap_cr: number | null;
   pe_ratio: number | null;
+  pat_yoy_q1?: number | null;
+  pat_yoy_q2?: number | null;
+  pat_yoy_2q_min?: number | null;
+  rev_yoy_q1?: number | null;
+  latest_quarter?: string | null;
   dma_20: number | null;
   dma_50: number | null;
   dma_150: number | null;
@@ -143,9 +157,15 @@ export interface StockDetailResponse {
     close: number | null;
     pct_change_1d: number | null;
     rs_rating: number | null;
+    rs_3m_rating?: number | null;
     mansfield_rs: number | null;
     market_cap_cr: number | null;
     pe_ratio: number | null;
+    pat_yoy_q1?: number | null;
+    pat_yoy_q2?: number | null;
+    pat_yoy_2q_min?: number | null;
+    rev_yoy_q1?: number | null;
+    latest_quarter?: string | null;
     dma_20: number | null;
     dma_50: number | null;
     ema_50: number | null;
@@ -178,6 +198,7 @@ export interface StockDetailResponse {
     rs_rating: number | null;
     mansfield_rs: number | null;
   }>;
+  quarters?: QuarterlyMetric[];
 }
 
 export interface IndustryRow {
@@ -205,9 +226,15 @@ export interface Watchlist {
     close: number | null;
     pct_change_1d: number | null;
     rs_rating: number | null;
+    rs_3m_rating?: number | null;
     mansfield_rs: number | null;
     market_cap_cr: number | null;
     pe_ratio: number | null;
+    pat_yoy_q1?: number | null;
+    pat_yoy_q2?: number | null;
+    pat_yoy_2q_min?: number | null;
+    rev_yoy_q1?: number | null;
+    latest_quarter?: string | null;
     dma_200: number | null;
     dist_dma_200_pct: number | null;
     avg_turnover_20_cr: number | null;

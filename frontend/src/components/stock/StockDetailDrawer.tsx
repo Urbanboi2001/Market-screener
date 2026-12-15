@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { CandlestickChart } from "@/components/stock/CandlestickChart";
+import { QuarterlyFundamentalsChart } from "@/components/stock/QuarterlyFundamentalsChart";
 import { api, IS_STATIC_MODE } from "@/lib/api";
 import {
   formatCrores,
@@ -550,6 +551,14 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                   className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${getRsBadgeClass(s.rs_rating)}`}
                 >
                   RS {s.rs_rating}
+                </span>
+              )}
+              {s?.rs_3m_rating !== undefined && s?.rs_3m_rating !== null && (
+                <span
+                  className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${getRsBadgeClass(s.rs_3m_rating)}`}
+                  title="3-Month (63-day) Relative Strength Rating"
+                >
+                  3M RS {s.rs_3m_rating}
                 </span>
               )}
               {positionInfo && (
@@ -1202,12 +1211,22 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                 </div>
               </div>
 
+              {/* Quarterly Revenue & PAT Growth (Last 8 Quarters: Absolute ₹ Cr + YoY %) */}
+              <QuarterlyFundamentalsChart symbol={symbol} initialQuarters={data.quarters} />
+
               {/* Key quantitative metrics grid */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 {[
                   {
-                    label: "IBD RS Rating",
+                    label: "IBD RS Rating (12M)",
                     value: s.rs_rating !== null ? `${s.rs_rating} / 99` : "—",
+                  },
+                  {
+                    label: "3M RS Rating (63D)",
+                    value:
+                      s.rs_3m_rating !== null && s.rs_3m_rating !== undefined
+                        ? `${s.rs_3m_rating} / 99`
+                        : "—",
                   },
                   {
                     label: "Mansfield RS",

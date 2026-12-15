@@ -17,9 +17,13 @@ ALLOWED_SORT_COLUMNS = {
     "close": "m.close",
     "pct_change_1d": "m.pct_change_1d",
     "rs_rating": "m.rs_rating",
+    "rs_3m_rating": "m.rs_3m_rating",
     "mansfield_rs": "m.mansfield_rs",
     "market_cap_cr": "m.market_cap_cr",
     "pe_ratio": "s.pe_ratio",
+    "pat_yoy_2q_min": "s.pat_yoy_2q_min",
+    "pat_yoy_q1": "s.pat_yoy_q1",
+    "rev_yoy_q1": "s.rev_yoy_q1",
     "dma_200": "m.dma_200",
     "dist_dma_200_pct": "m.dist_dma_200_pct",
     "avg_turnover_20_cr": "m.avg_turnover_20_cr",
@@ -39,12 +43,15 @@ def _build_screener_query(
     industry: Optional[str],
     rs_min: Optional[int],
     rs_max: Optional[int],
+    rs3m_min: Optional[int],
+    rs3m_max: Optional[int],
     mrs_min: Optional[float],
     mrs_max: Optional[float],
     mcap_min: Optional[float],
     mcap_max: Optional[float],
     pe_min: Optional[float],
     pe_max: Optional[float],
+    pat_growth_2q_min: Optional[float],
     dma200_pos: Optional[str],
     dma200_dist_min: Optional[float],
     dma200_dist_max: Optional[float],
@@ -85,6 +92,13 @@ def _build_screener_query(
         where_clauses.append("m.rs_rating <= ?")
         params.append(rs_max)
 
+    if rs3m_min is not None:
+        where_clauses.append("m.rs_3m_rating >= ?")
+        params.append(rs3m_min)
+    if rs3m_max is not None:
+        where_clauses.append("m.rs_3m_rating <= ?")
+        params.append(rs3m_max)
+
     if mrs_min is not None:
         where_clauses.append("m.mansfield_rs >= ?")
         params.append(mrs_min)
@@ -105,6 +119,10 @@ def _build_screener_query(
     if pe_max is not None:
         where_clauses.append("s.pe_ratio <= ?")
         params.append(pe_max)
+
+    if pat_growth_2q_min is not None:
+        where_clauses.append("s.pat_yoy_2q_min IS NOT NULL AND s.pat_yoy_2q_min >= ?")
+        params.append(pat_growth_2q_min)
 
     if dma200_pos == "above":
         where_clauses.append("m.dma_200 IS NOT NULL AND m.close > m.dma_200")
@@ -162,12 +180,15 @@ def screen_stocks(
     industry: Optional[str] = Query(None),
     rs_min: Optional[int] = Query(None),
     rs_max: Optional[int] = Query(None),
+    rs3m_min: Optional[int] = Query(None),
+    rs3m_max: Optional[int] = Query(None),
     mrs_min: Optional[float] = Query(None),
     mrs_max: Optional[float] = Query(None),
     mcap_min: Optional[float] = Query(None),
     mcap_max: Optional[float] = Query(None),
     pe_min: Optional[float] = Query(None),
     pe_max: Optional[float] = Query(None),
+    pat_growth_2q_min: Optional[float] = Query(None),
     dma200_pos: Optional[str] = Query("any"),
     dma200_dist_min: Optional[float] = Query(None),
     dma200_dist_max: Optional[float] = Query(None),
@@ -192,12 +213,15 @@ def screen_stocks(
             industry,
             rs_min,
             rs_max,
+            rs3m_min,
+            rs3m_max,
             mrs_min,
             mrs_max,
             mcap_min,
             mcap_max,
             pe_min,
             pe_max,
+            pat_growth_2q_min,
             dma200_pos,
             dma200_dist_min,
             dma200_dist_max,
@@ -227,9 +251,15 @@ def screen_stocks(
                 m.close,
                 m.pct_change_1d,
                 m.rs_rating,
+                m.rs_3m_rating,
                 m.mansfield_rs,
                 m.market_cap_cr,
                 s.pe_ratio,
+                s.pat_yoy_q1,
+                s.pat_yoy_q2,
+                s.pat_yoy_2q_min,
+                s.rev_yoy_q1,
+                s.latest_quarter,
                 m.dma_20,
                 m.dma_50,
                 m.dma_150,
@@ -278,9 +308,15 @@ def screen_stocks(
                     "close": clean_num(r.close, 2),
                     "pct_change_1d": clean_num(r.pct_change_1d, 2),
                     "rs_rating": clean_int(r.rs_rating),
+                    "rs_3m_rating": clean_int(r.rs_3m_rating),
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
                     "market_cap_cr": clean_num(r.market_cap_cr, 1),
                     "pe_ratio": clean_num(r.pe_ratio, 2),
+                    "pat_yoy_q1": clean_num(r.pat_yoy_q1, 1),
+                    "pat_yoy_q2": clean_num(r.pat_yoy_q2, 1),
+                    "pat_yoy_2q_min": clean_num(r.pat_yoy_2q_min, 1),
+                    "rev_yoy_q1": clean_num(r.rev_yoy_q1, 1),
+                    "latest_quarter": r.latest_quarter,
                     "dma_20": clean_num(r.dma_20, 2),
                     "dma_50": clean_num(r.dma_50, 2),
                     "dma_150": clean_num(r.dma_150, 2),
@@ -322,12 +358,15 @@ def export_screener_csv(
     industry: Optional[str] = Query(None),
     rs_min: Optional[int] = Query(None),
     rs_max: Optional[int] = Query(None),
+    rs3m_min: Optional[int] = Query(None),
+    rs3m_max: Optional[int] = Query(None),
     mrs_min: Optional[float] = Query(None),
     mrs_max: Optional[float] = Query(None),
     mcap_min: Optional[float] = Query(None),
     mcap_max: Optional[float] = Query(None),
     pe_min: Optional[float] = Query(None),
     pe_max: Optional[float] = Query(None),
+    pat_growth_2q_min: Optional[float] = Query(None),
     dma200_pos: Optional[str] = Query("any"),
     dma200_dist_min: Optional[float] = Query(None),
     dma200_dist_max: Optional[float] = Query(None),
@@ -350,12 +389,15 @@ def export_screener_csv(
             industry,
             rs_min,
             rs_max,
+            rs3m_min,
+            rs3m_max,
             mrs_min,
             mrs_max,
             mcap_min,
             mcap_max,
             pe_min,
             pe_max,
+            pat_growth_2q_min,
             dma200_pos,
             dma200_dist_min,
             dma200_dist_max,
@@ -377,9 +419,13 @@ def export_screener_csv(
                 "Price (INR)",
                 "1D %",
                 "IBD RS Rating",
+                "3M RS Rating",
                 "Mansfield RS",
                 "Market Cap (Cr)",
                 "P/E Ratio",
+                "PAT YoY Q1 %",
+                "PAT YoY Q2 %",
+                "PAT 2Q Min %",
                 "DMA 200",
                 "% vs DMA 200",
                 "20D Avg Turnover (Cr)",
@@ -397,7 +443,8 @@ def export_screener_csv(
                 f"""
                 SELECT
                     m.symbol, s.company_name, s.industry, m.close, m.pct_change_1d,
-                    m.rs_rating, m.mansfield_rs, m.market_cap_cr, s.pe_ratio, m.dma_200,
+                    m.rs_rating, m.rs_3m_rating, m.mansfield_rs, m.market_cap_cr, s.pe_ratio,
+                    s.pat_yoy_q1, s.pat_yoy_q2, s.pat_yoy_2q_min, m.dma_200,
                     m.dist_dma_200_pct, m.avg_turnover_20_cr, m.vol_ratio_20,
                     m.ret_3m, m.ret_1y, m.pct_from_52w_high
                 {from_where}
@@ -415,9 +462,13 @@ def export_screener_csv(
                         clean_num(r.close, 2),
                         clean_num(r.pct_change_1d, 2),
                         clean_int(r.rs_rating),
+                        clean_int(r.rs_3m_rating),
                         clean_num(r.mansfield_rs, 2),
                         clean_num(r.market_cap_cr, 1),
                         clean_num(r.pe_ratio, 2),
+                        clean_num(r.pat_yoy_q1, 1),
+                        clean_num(r.pat_yoy_q2, 1),
+                        clean_num(r.pat_yoy_2q_min, 1),
                         clean_num(r.dma_200, 2),
                         clean_num(r.dist_dma_200_pct, 2),
                         clean_num(r.avg_turnover_20_cr, 2),
