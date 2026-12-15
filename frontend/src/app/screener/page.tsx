@@ -101,9 +101,9 @@ const PRESETS: Array<{ label: string; description: string; patch: Partial<Screen
     sortBy: "rs_3m_rating",
   },
   {
-    label: "2Q Profit Growth (25%+)",
-    description: "PAT YoY Growth ≥ 25% in BOTH of last 2 quarters + 3M RS 70+",
-    patch: { pat_growth_2q_min: "25", rs3m_min: "70" },
+    label: "2Q Profit Growth (15%+ QoQ)",
+    description: "PAT QoQ Growth ≥ 15% in BOTH of last 2 quarters + 3M RS 70+",
+    patch: { pat_growth_2q_min: "15", rs3m_min: "70" },
     sortBy: "pat_yoy_2q_min",
   },
   {
@@ -156,7 +156,7 @@ function summarizeFilters(f: ScreenerFilters): string {
   if (f.mrs_min || f.mrs_max) parts.push(`MRS ${f.mrs_min || "-∞"}..${f.mrs_max || "+∞"}`);
   if (f.mcap_min || f.mcap_max) parts.push(`MCap ₹${f.mcap_min || "0"}–${f.mcap_max || "∞"}Cr`);
   if (f.pe_min || f.pe_max) parts.push(`P/E ${f.pe_min || "0"}–${f.pe_max || "∞"}`);
-  if (f.pat_growth_2q_min) parts.push(`PAT 2Q ≥ ${f.pat_growth_2q_min}%`);
+  if (f.pat_growth_2q_min) parts.push(`PAT 2Q QoQ ≥ ${f.pat_growth_2q_min}%`);
   if (f.dma200_pos !== "any") parts.push(`${f.dma200_pos === "above" ? ">" : "<"}200 DMA`);
   if (f.dma200_dist_min || f.dma200_dist_max) {
     parts.push(`200D dist ${f.dma200_dist_min || "-∞"}%..${f.dma200_dist_max || "+∞"}%`);
@@ -1030,12 +1030,12 @@ function ScreenerContent() {
                 <div className="flex items-center justify-between">
                   <label
                     className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400"
-                    title="Filters stocks that were profitable AND grew PAT YoY by at least this % in BOTH of the last 2 quarters"
+                    title="Filters stocks that were profitable AND grew PAT QoQ (quarter-over-quarter) by at least this % in BOTH of the last 2 quarters"
                   >
-                    PAT Growth (Last 2Q) %
+                    PAT Growth (Last 2Q QoQ) %
                   </label>
                   <div className="flex gap-1">
-                    {["15", "25", "50"].map((v) => (
+                    {["10", "15", "25"].map((v) => (
                       <button
                         key={v}
                         type="button"
@@ -1050,7 +1050,7 @@ function ScreenerContent() {
                 <input
                   type="number"
                   step="5"
-                  placeholder="Min YoY % in BOTH last 2Q (e.g. 20)"
+                  placeholder="Min QoQ % in BOTH last 2Q (e.g. 15)"
                   value={filters.pat_growth_2q_min}
                   onChange={(e) => updateFilter("pat_growth_2q_min", e.target.value)}
                   className="mt-1 w-full rounded-lg border border-emerald-200 bg-emerald-50/30 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-emerald-600 dark:border-emerald-900 dark:bg-emerald-950/30"
@@ -1213,7 +1213,7 @@ function ScreenerContent() {
                 <SortHeader col="rs_rating" label="IBD RS" />
                 <SortHeader col="rs_3m_rating" label="3M RS" />
                 <SortHeader col="mansfield_rs" label="Mansfield RS" />
-                <SortHeader col="pat_yoy_2q_min" label="PAT 2Q %" />
+                <SortHeader col="pat_yoy_2q_min" label="PAT 2Q QoQ" />
                 <SortHeader col="market_cap_cr" label="Market Cap" />
                 <SortHeader col="pe_ratio" label="P/E" />
                 <SortHeader col="dma_200" label="200 DMA" />
@@ -1400,7 +1400,7 @@ function ScreenerContent() {
                               className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
                               title={
                                 st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined
-                                  ? `Latest (${st.latest_quarter || "Q1"}): ${st.pat_yoy_q1 > 0 ? "+" : ""}${st.pat_yoy_q1.toFixed(1)}% · Prior Q2: ${st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined ? `${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(1)}%` : "—"}`
+                                  ? `QoQ PAT · Latest (${st.latest_quarter || "Q1"}): ${st.pat_yoy_q1 > 0 ? "+" : ""}${st.pat_yoy_q1.toFixed(1)}% · Prior Q2: ${st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined ? `${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(1)}%` : "—"}`
                                   : "Open stock chart to load live 8Q Revenue & PAT"
                               }
                             >

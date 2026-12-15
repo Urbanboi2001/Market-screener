@@ -1211,7 +1211,7 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                 </div>
               </div>
 
-              {/* Quarterly Revenue & PAT Growth (Last 8 Quarters: Absolute ₹ Cr + YoY %) */}
+              {/* Quarterly Revenue & PAT Growth (Last 8 Quarters: Absolute ₹ Cr + QoQ %) */}
               <QuarterlyFundamentalsChart symbol={symbol} initialQuarters={data.quarters} />
 
               {/* Key quantitative metrics grid */}

@@ -93,14 +93,14 @@ function parseScreenerQuartersHtml(symbol: string, html: string): CachedFundamen
   const fullQuarters: QuarterlyMetric[] = quarterLabels.map((q, i) => {
     const rev = revArr[i];
     const pat = patArr[i];
-    const revPrevYr = i >= 4 ? revArr[i - 4] : null;
-    const patPrevYr = i >= 4 ? patArr[i - 4] : null;
+    const revPrevQ = i >= 1 ? revArr[i - 1] : null;
+    const patPrevQ = i >= 1 ? patArr[i - 1] : null;
     return {
       q,
       rev: rev !== null ? Number(rev.toFixed(2)) : null,
-      rev_yoy: computeYoy(rev, revPrevYr),
+      rev_yoy: computeYoy(rev, revPrevQ),
       pat: pat !== null ? Number(pat.toFixed(2)) : null,
-      pat_yoy: computeYoy(pat, patPrevYr),
+      pat_yoy: computeYoy(pat, patPrevQ),
     };
   });
 

@@ -134,19 +134,19 @@ def parse_screener_quarters_html(html: str) -> Optional[dict]:
     for i in range(n):
         rev_cur = rev_vals[i]
         pat_cur = pat_vals[i]
-        rev_prev_yr = rev_vals[i - 4] if i >= 4 else None
-        pat_prev_yr = pat_vals[i - 4] if i >= 4 else None
+        rev_prev_q = rev_vals[i - 1] if i >= 1 else None
+        pat_prev_q = pat_vals[i - 1] if i >= 1 else None
 
-        rev_yoy = _compute_yoy_pct(rev_cur, rev_prev_yr, require_positive_cur=False)
-        pat_yoy = _compute_yoy_pct(pat_cur, pat_prev_yr, require_positive_cur=False)
+        rev_qoq = _compute_yoy_pct(rev_cur, rev_prev_q, require_positive_cur=False)
+        pat_qoq = _compute_yoy_pct(pat_cur, pat_prev_q, require_positive_cur=False)
 
         full_quarters.append(
             {
                 "q": quarter_labels[i],
                 "rev": round(rev_cur, 2) if rev_cur is not None else None,
-                "rev_yoy": rev_yoy,
+                "rev_yoy": rev_qoq,
                 "pat": round(pat_cur, 2) if pat_cur is not None else None,
-                "pat_yoy": pat_yoy,
+                "pat_yoy": pat_qoq,
             }
         )
 

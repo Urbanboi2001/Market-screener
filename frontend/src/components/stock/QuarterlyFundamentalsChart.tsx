@@ -76,7 +76,7 @@ function QuarterTooltip({
           <span className="font-bold text-slate-900 dark:text-white">{fmtCr(absVal)}</span>
         </div>
         <div className="flex items-center justify-between gap-3">
-          <span className="text-slate-500">YoY Growth</span>
+          <span className="text-slate-500">QoQ Growth</span>
           <span
             className={`font-bold ${
               pctVal === null
@@ -149,7 +149,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
               Quarterly Revenue &amp; PAT Growth (Last 8 Quarters)
             </h3>
             <p className="text-[10px] text-slate-400">
-              Consolidated financials in ₹ Crores + YoY Growth % (via Screener.in)
+              Consolidated financials in ₹ Crores + QoQ Growth % (via Screener.in)
             </p>
           </div>
         </div>
@@ -159,7 +159,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
             [
               { id: "both", label: "₹ Cr + %" },
               { id: "abs", label: "Absolute ₹" },
-              { id: "pct", label: "YoY %" },
+              { id: "pct", label: "QoQ %" },
             ] as const
           ).map((m) => (
             <button
@@ -198,7 +198,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
             {q1 && (
               <span className="rounded-md bg-blue-50 px-2 py-1 font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
                 Latest Rev ({q1.q}): {fmtCr(q1.rev)}{" "}
-                <span className="opacity-80">({fmtYoY(q1.rev_yoy)} YoY)</span>
+                <span className="opacity-80">({fmtYoY(q1.rev_yoy)} QoQ)</span>
               </span>
             )}
             {q1 && (
@@ -209,7 +209,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
                     : "bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
                 }`}
               >
-                PAT Q1 ({q1.q}): {fmtCr(q1.pat)} ({fmtYoY(q1.pat_yoy)})
+                PAT Q1 ({q1.q}): {fmtCr(q1.pat)} ({fmtYoY(q1.pat_yoy)} QoQ)
               </span>
             )}
             {q2 && (
@@ -220,7 +220,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
                     : "bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
                 }`}
               >
-                PAT Q2 ({q2.q}): {fmtCr(q2.pat)} ({fmtYoY(q2.pat_yoy)})
+                PAT Q2 ({q2.q}): {fmtCr(q2.pat)} ({fmtYoY(q2.pat_yoy)} QoQ)
               </span>
             )}
           </div>
@@ -229,7 +229,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-bold text-slate-700 dark:text-slate-200">
-                Revenue (Sales) — Absolute ₹ Cr &amp; YoY Growth %
+                Revenue (Sales) — Absolute ₹ Cr &amp; QoQ Growth %
               </span>
               <div className="flex items-center gap-3 text-[10px] text-slate-500">
                 {mode !== "pct" && (
@@ -239,7 +239,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
                 )}
                 {mode !== "abs" && (
                   <span className="flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-emerald-600" /> YoY %
+                    <span className="h-2 w-2 rounded-full bg-emerald-600" /> QoQ %
                   </span>
                 )}
               </div>
@@ -304,7 +304,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
                       yAxisId="right"
                       type="monotone"
                       dataKey="rev_yoy"
-                      name="Rev YoY %"
+                      name="Rev QoQ %"
                       stroke="#059669"
                       strokeWidth={2}
                       dot={{ r: 3.5, fill: "#059669", stroke: "#ffffff", strokeWidth: 1.5 }}
@@ -320,7 +320,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
           <div className="space-y-1.5 border-t border-slate-100 pt-3 dark:border-slate-800">
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-bold text-slate-700 dark:text-slate-200">
-                PAT (Net Profit) — Absolute ₹ Cr &amp; YoY Growth %
+                PAT (Net Profit) — Absolute ₹ Cr &amp; QoQ Growth %
               </span>
               <div className="flex items-center gap-3 text-[10px] text-slate-500">
                 {mode !== "pct" && (
@@ -330,7 +330,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
                 )}
                 {mode !== "abs" && (
                   <span className="flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-violet-600" /> YoY %
+                    <span className="h-2 w-2 rounded-full bg-violet-600" /> QoQ %
                   </span>
                 )}
               </div>
@@ -404,7 +404,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
                       yAxisId="right"
                       type="monotone"
                       dataKey="pat_yoy"
-                      name="PAT YoY %"
+                      name="PAT QoQ %"
                       stroke="#7c3aed"
                       strokeWidth={2}
                       dot={{ r: 3.5, fill: "#7c3aed", stroke: "#ffffff", strokeWidth: 1.5 }}
@@ -442,7 +442,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
                 </tr>
                 <tr>
                   <td className="whitespace-nowrap px-2 py-1 text-left font-semibold text-slate-500">
-                    Rev YoY %
+                    Rev QoQ %
                   </td>
                   {last8.map((q) => (
                     <td
@@ -480,7 +480,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
                 </tr>
                 <tr>
                   <td className="whitespace-nowrap px-2 py-1 text-left font-semibold text-slate-500">
-                    PAT YoY %
+                    PAT QoQ %
                   </td>
                   {last8.map((q) => (
                     <td
