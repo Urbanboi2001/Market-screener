@@ -125,12 +125,12 @@ export default function WatchlistsPage() {
       {activeList && (
         <div className="rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
-            <form onSubmit={handleAddSymbol} className="flex items-center gap-2">
+            <form onSubmit={handleAddSymbol} className="flex w-full items-center gap-2 sm:w-auto">
               <input
                 value={addSymbol}
                 onChange={(e) => setAddSymbol(e.target.value)}
-                placeholder="Add NSE symbol (e.g. RELIANCE, TRENT)..."
-                className="w-64 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs uppercase outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                placeholder="Add NSE symbol (e.g. RELIANCE)..."
+                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs uppercase outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800 sm:w-64 sm:flex-initial"
               />
               <button
                 type="submit"

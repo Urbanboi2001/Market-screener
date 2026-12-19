@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   CandlestickSeries,
   ColorType,
@@ -10,6 +10,7 @@ import {
   LineSeries,
   LineStyle,
   LineType,
+  type IChartApi,
   type SeriesMarker,
   type Time,
 } from "lightweight-charts";
@@ -28,6 +29,11 @@ export interface CandleBarInput {
   trailing_sl_5?: number | null;
 }
 
+export interface CandlestickChartHandle {
+  takeScreenshot: () => HTMLCanvasElement | null;
+  isDark: () => boolean;
+}
+
 interface Props {
   series: CandleBarInput[];
   timeframe: "D" | "W";
@@ -36,6 +42,8 @@ interface Props {
   avgBuyPrice?: number | null;
   sharesHeld?: number;
   stopLoss5Pct?: number | null;
+  height?: number;
+  focusWindow?: { entryDate: string; exitDate?: string | null } | null;
 }
 
 interface AggregatedBar {
@@ -71,21 +79,42 @@ function formatVol(vol: number): string {
   return String(Math.round(vol));
 }
 
-export function CandlestickChart({
-  series,
-  timeframe,
-  transactions,
-  showTrades,
-  avgBuyPrice,
-  sharesHeld = 0,
-  stopLoss5Pct,
-}: Props) {
+export const CandlestickChart = forwardRef<CandlestickChartHandle, Props>(function CandlestickChart(
+  {
+    series,
+    timeframe,
+    transactions,
+    showTrades,
+    avgBuyPrice,
+    sharesHeld = 0,
+    stopLoss5Pct,
+    height = 300,
+    focusWindow = null,
+  },
+  ref
+) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const chartApiRef = useRef<IChartApi | null>(null);
   const [isDark, setIsDark] = useState(false);
   const [hovered, setHovered] = useState<{
     bar: AggregatedBar;
     trades: PortfolioTransaction[];
   } | null>(null);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      takeScreenshot: () => {
+        try {
+          return chartApiRef.current?.takeScreenshot() ?? null;
+        } catch {
+          return null;
+        }
+      },
+      isDark: () => isDark,
+    }),
+    [isDark]
+  );
 
   // Sync with html.dark class toggle
   useEffect(() => {
@@ -179,9 +208,9 @@ export function CandlestickChart({
 
     const chart = createChart(el, {
       width: el.clientWidth,
-      height: 300,
+      height,
       layout: {
-        background: { type: ColorType.Solid, color: "transparent" },
+        background: { type: ColorType.Solid, color: isDark ? "#0f172a" : "#ffffff" },
         textColor: isDark ? "#94a3b8" : "#64748b",
         fontSize: 11,
       },
@@ -340,7 +369,27 @@ export function CandlestickChart({
       }
     }
 
-    chart.timeScale().fitContent();
+    chartApiRef.current = chart;
+
+    if (focusWindow && bars.length > 10) {
+      const entryIdx = bars.findIndex((b) => b.time >= focusWindow.entryDate);
+      const exitTarget = focusWindow.exitDate || bars[bars.length - 1].time;
+      const exitIdx = bars.findIndex((b) => b.time >= exitTarget);
+      if (entryIdx !== -1) {
+        const padBefore = timeframe === "W" ? 12 : 35;
+        const padAfter = timeframe === "W" ? 6 : 20;
+        const from = Math.max(0, entryIdx - padBefore);
+        const to = Math.min(
+          bars.length - 1,
+          (exitIdx !== -1 ? exitIdx : bars.length - 1) + padAfter
+        );
+        chart.timeScale().setVisibleLogicalRange({ from, to: to + 3 });
+      } else {
+        chart.timeScale().fitContent();
+      }
+    } else {
+      chart.timeScale().fitContent();
+    }
 
     // Crosshair hover readout
     const barByTime = new Map(bars.map((b) => [b.time, b]));
@@ -368,13 +417,17 @@ export function CandlestickChart({
 
     return () => {
       ro.disconnect();
+      chartApiRef.current = null;
       chart.remove();
     };
-  }, [bars, isDark, showTrades, avgBuyPrice, sharesHeld, stopLoss5Pct, tradesByTime]);
+  }, [bars, isDark, showTrades, avgBuyPrice, sharesHeld, stopLoss5Pct, tradesByTime, height, focusWindow, timeframe]);
 
   if (bars.length === 0) {
     return (
-      <div className="flex h-[300px] items-center justify-center text-xs text-slate-400">
+      <div
+        className="flex items-center justify-center text-xs text-slate-400"
+        style={{ height }}
+      >
         No OHLCV candle data available.
       </div>
     );
@@ -446,11 +499,11 @@ export function CandlestickChart({
       )}
 
       {/* Lightweight Charts Canvas */}
-      <div ref={containerRef} className="h-[300px] w-full" />
+      <div ref={containerRef} className="w-full" style={{ height }} />
       <p className="text-right text-[10px] text-slate-400">
         Scroll to zoom · Drag to pan · Green/Red candles with Volume &amp; DMA overlays
       </p>
     </div>
   );
-}
+});
 

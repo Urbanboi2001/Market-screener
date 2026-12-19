@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   Bookmark,
+  BookOpen,
   Briefcase,
   Building2,
   Filter,
@@ -21,11 +22,12 @@ import type { SyncStatusResponse } from "@/lib/types";
 import { useStockDrawer } from "@/components/stock/StockDrawerContext";
 
 const NAV_ITEMS = [
-  { href: "/", label: "Home", icon: Activity },
-  { href: "/screener", label: "Screener", icon: Filter },
-  { href: "/portfolio", label: "Portfolio", icon: Briefcase },
-  { href: "/watchlists", label: "Watchlists", icon: Bookmark },
-  { href: "/industries", label: "Industries", icon: Building2 },
+  { href: "/", label: "Home", mobileLabel: "Home", icon: Activity },
+  { href: "/screener", label: "Screener", mobileLabel: "Screener", icon: Filter },
+  { href: "/portfolio", label: "Portfolio", mobileLabel: "Portfolio", icon: Briefcase },
+  { href: "/journal", label: "Trading Journal", mobileLabel: "Journal", icon: BookOpen },
+  { href: "/watchlists", label: "Watchlists", mobileLabel: "Watchlist", icon: Bookmark },
+  { href: "/industries", label: "Industries", mobileLabel: "Sectors", icon: Building2 },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -233,22 +235,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200/90 bg-white/90 px-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 sm:px-6">
-          {/* Mobile nav quick links */}
-          <div className="flex items-center gap-2 lg:hidden">
-            <Link href="/" className="font-bold text-[#1e3a8a] dark:text-blue-400">
-              MarketPulse
-            </Link>
-            <Link href="/screener" className="rounded px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-              Screener
-            </Link>
-            <Link href="/portfolio" className="rounded px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-              Portfolio
-            </Link>
-            <Link href="/industries" className="rounded px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-              Industries
-            </Link>
-          </div>
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2.5 border-b border-slate-200/90 bg-white/90 px-3 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 sm:gap-4 sm:px-6">
+          {/* Mobile compact brand mark */}
+          <Link href="/" className="flex shrink-0 items-center gap-1.5 lg:hidden">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#1e3a8a] text-xs font-extrabold tracking-tight text-white">
+              IQ
+            </div>
+            <span className="hidden text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:inline">
+              Market<span className="text-[#1e3a8a] dark:text-blue-400">Pulse</span>
+            </span>
+          </Link>
 
           {/* Search box */}
           <div className="relative w-full max-w-md">
@@ -339,7 +335,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Page Container */}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6">{children}</main>
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 pb-24 sm:px-6 lg:py-6 lg:pb-6">
+          {children}
+        </main>
+
+        {/* Mobile Bottom Navigation Bar (includes Watchlist & Trading Journal) */}
+        <nav
+          aria-label="Mobile navigation"
+          className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-6 border-t border-slate-200/90 bg-white/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 lg:hidden"
+        >
+          {NAV_ITEMS.map(({ href, mobileLabel, icon: Icon }) => {
+            const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-semibold transition ${
+                  active
+                    ? "text-[#1e3a8a] dark:text-blue-400"
+                    : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                }`}
+              >
+                <span
+                  className={`flex h-6 w-9 items-center justify-center rounded-full transition ${
+                    active ? "bg-[#eef2ff] dark:bg-blue-950/70" : ""
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className="truncate">{mobileLabel}</span>
+              </Link>
+            );
+          })}
+        </nav>
       </div>
     </div>
   );

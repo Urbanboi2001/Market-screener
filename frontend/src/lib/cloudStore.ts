@@ -117,3 +117,32 @@ export async function writeStoreKey<T>(key: string, value: T): Promise<{ storage
   return { storage: "none", ok: false };
 }
 
+export async function deleteStoreKey(key: string): Promise<{ storage: StorageBackend; ok: boolean }> {
+  const mode = getStorageMode();
+  if (mode === "cloud") {
+    try {
+      await redisCommand(["DEL", key]);
+      return { storage: "cloud", ok: true };
+    } catch (err) {
+      console.error("Cloud Redis delete failed:", err);
+      return { storage: "none", ok: false };
+    }
+  }
+
+  if (mode === "local") {
+    try {
+      const all = await readLocalFile();
+      if (key in all) {
+        delete all[key];
+        await writeLocalFile(all);
+      }
+      return { storage: "local", ok: true };
+    } catch (err) {
+      console.error("Local disk delete failed:", err);
+      return { storage: "none", ok: false };
+    }
+  }
+
+  return { storage: "none", ok: false };
+}
+
