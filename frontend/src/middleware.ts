@@ -18,13 +18,14 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  // If Google OAuth env vars are not yet configured, allow through so initial setup isn't locked out
-  if (!isAuthConfigured()) {
+  // Explicit opt-out only for local development (never open by default)
+  if (!process.env.VERCEL && process.env.DISABLE_AUTH === "true") {
     return NextResponse.next();
   }
 
+  const configured = isAuthConfigured();
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const user = await verifySessionToken(token);
+  const user = configured ? await verifySessionToken(token) : null;
 
   // If already logged in and visiting /login, redirect to dashboard
   if (pathname === "/login") {

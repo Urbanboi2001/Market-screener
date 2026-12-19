@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AlertCircle, Lock, ShieldCheck } from "lucide-react";
 
@@ -9,6 +9,20 @@ function LoginContent() {
   const error = searchParams.get("error");
   const deniedEmail = searchParams.get("email");
   const nextPath = searchParams.get("next") || "/";
+  const [authConfigured, setAuthConfigured] = useState<boolean | null>(null);
+  const [origin, setOrigin] = useState<string>("");
+
+  useEffect(() => {
+    setOrigin(window.location.origin);
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (res && typeof res.authConfigured === "boolean") {
+          setAuthConfigured(res.authConfigured);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const googleHref = `/api/auth/google${nextPath && nextPath !== "/" ? `?next=${encodeURIComponent(nextPath)}` : ""}`;
 
@@ -97,6 +111,24 @@ function LoginContent() {
             Sign in with Google
           </a>
         </div>
+
+        {authConfigured === false && (
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/90 p-3 text-[11px] text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
+            <div className="font-bold">Setup Required to Enable Sign-In</div>
+            <p className="mt-1 leading-relaxed">
+              Add <code className="font-mono font-semibold">GOOGLE_CLIENT_ID</code>,{" "}
+              <code className="font-mono font-semibold">GOOGLE_CLIENT_SECRET</code>,{" "}
+              <code className="font-mono font-semibold">AUTH_SECRET</code>, and{" "}
+              <code className="font-mono font-semibold">ALLOWED_EMAILS</code> in Vercel Environment Variables (or{" "}
+              <code className="font-mono">frontend/.env.local</code>) and redeploy.
+            </p>
+            {origin && (
+              <div className="mt-1.5 rounded bg-white/80 px-2 py-1 font-mono text-[10px] break-all text-slate-700 dark:bg-slate-900/70 dark:text-slate-300">
+                Redirect URI: {origin}/api/auth/callback/google
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="mt-6 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
           <Lock className="h-3 w-3" />
