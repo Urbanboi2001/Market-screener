@@ -48,6 +48,7 @@ interface ScreenerFilters {
   pe_min: string;
   pe_max: string;
   pat_growth_2q_min: string;
+  pat_growth_yoy_min: string;
   dma200_pos: "any" | "above" | "below";
   dma200_dist_min: string;
   dma200_dist_max: string;
@@ -75,6 +76,7 @@ const DEFAULT_FILTERS: ScreenerFilters = {
   pe_min: "",
   pe_max: "",
   pat_growth_2q_min: "",
+  pat_growth_yoy_min: "",
   dma200_pos: "any",
   dma200_dist_min: "",
   dma200_dist_max: "",
@@ -104,7 +106,13 @@ const PRESETS: Array<{ label: string; description: string; patch: Partial<Screen
     label: "2Q Profit Growth (15%+ QoQ)",
     description: "PAT QoQ Growth ≥ 15% in BOTH of last 2 quarters + 3M RS 70+",
     patch: { pat_growth_2q_min: "15", rs3m_min: "70" },
-    sortBy: "pat_yoy_2q_min",
+    sortBy: "pat_qoq_2q_min",
+  },
+  {
+    label: "YoY Profit Growth (15%+ YoY)",
+    description: "PAT YoY Growth ≥ 15% (vs same quarter last year) + 3M RS 70+",
+    patch: { pat_growth_yoy_min: "15", rs3m_min: "70" },
+    sortBy: "pat_yoy_q1",
   },
   {
     label: "Stage-2 Momentum",
@@ -157,6 +165,7 @@ function summarizeFilters(f: ScreenerFilters): string {
   if (f.mcap_min || f.mcap_max) parts.push(`MCap ₹${f.mcap_min || "0"}–${f.mcap_max || "∞"}Cr`);
   if (f.pe_min || f.pe_max) parts.push(`P/E ${f.pe_min || "0"}–${f.pe_max || "∞"}`);
   if (f.pat_growth_2q_min) parts.push(`PAT 2Q QoQ ≥ ${f.pat_growth_2q_min}%`);
+  if (f.pat_growth_yoy_min) parts.push(`PAT YoY ≥ ${f.pat_growth_yoy_min}%`);
   if (f.dma200_pos !== "any") parts.push(`${f.dma200_pos === "above" ? ">" : "<"}200 DMA`);
   if (f.dma200_dist_min || f.dma200_dist_max) {
     parts.push(`200D dist ${f.dma200_dist_min || "-∞"}%..${f.dma200_dist_max || "+∞"}%`);
@@ -369,6 +378,7 @@ function ScreenerContent() {
       pe_min: filters.pe_min || undefined,
       pe_max: filters.pe_max || undefined,
       pat_growth_2q_min: filters.pat_growth_2q_min || undefined,
+      pat_growth_yoy_min: filters.pat_growth_yoy_min || undefined,
       dma200_pos: filters.dma200_pos !== "any" ? filters.dma200_pos : undefined,
       dma200_dist_min: filters.dma200_dist_min || undefined,
       dma200_dist_max: filters.dma200_dist_max || undefined,
@@ -503,8 +513,8 @@ function ScreenerContent() {
       // Ensure best stock in the group is at the top (secondary tie-break by RS & Mansfield RS)
       const sortedItems = [...items].sort((a, b) => {
         const key = sortBy as keyof ScreenerStock;
-        const va = a[key];
-        const vb = b[key];
+        const va = key === "pat_yoy_2q_min" ? (a.pat_yoy_2q_min ?? a.pat_yoy_q1) : a[key];
+        const vb = key === "pat_yoy_2q_min" ? (b.pat_yoy_2q_min ?? b.pat_yoy_q1) : b[key];
         const dir = sortDir === "asc" ? 1 : -1;
         if (va !== vb) {
           if (va === null || va === undefined) return 1;
@@ -1126,6 +1136,37 @@ function ScreenerContent() {
                   />
                 </div>
               </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label
+                    className="text-[11px] font-bold uppercase tracking-wider text-violet-700 dark:text-violet-400"
+                    title="Filters profitable stocks whose PAT grew YoY (vs same quarter last year) by at least this %. Checks BOTH of last 2 quarters when available, or latest quarter YoY otherwise."
+                  >
+                    PAT Growth (YoY) %
+                  </label>
+                  <div className="flex gap-1">
+                    {["10", "15", "25"].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => updateFilter("pat_growth_yoy_min", v)}
+                        className="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 hover:bg-violet-100 dark:bg-violet-950/60 dark:text-violet-300"
+                      >
+                        ≥{v}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  step="5"
+                  placeholder="Min YoY % vs last year (e.g. 15)"
+                  value={filters.pat_growth_yoy_min}
+                  onChange={(e) => updateFilter("pat_growth_yoy_min", e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-violet-200 bg-violet-50/30 px-2.5 py-1.5 text-xs tabular-nums outline-none focus:border-violet-600 dark:border-violet-900 dark:bg-violet-950/30"
+                />
+              </div>
             </div>
           </div>
 
@@ -1213,7 +1254,8 @@ function ScreenerContent() {
                 <SortHeader col="rs_rating" label="IBD RS" />
                 <SortHeader col="rs_3m_rating" label="3M RS" />
                 <SortHeader col="mansfield_rs" label="Mansfield RS" />
-                <SortHeader col="pat_yoy_2q_min" label="PAT 2Q QoQ" />
+                <SortHeader col="pat_qoq_2q_min" label="PAT 2Q QoQ" />
+                <SortHeader col="pat_yoy_q1" label="PAT YoY" />
                 <SortHeader col="market_cap_cr" label="Market Cap" />
                 <SortHeader col="pe_ratio" label="P/E" />
                 <SortHeader col="dma_200" label="200 DMA" />
@@ -1227,13 +1269,13 @@ function ScreenerContent() {
             <tbody className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
               {loading && !data ? (
                 <tr>
-                  <td colSpan={16} className="py-12 text-center text-slate-400">
+                  <td colSpan={17} className="py-12 text-center text-slate-400">
                     Loading NSE screener...
                   </td>
                 </tr>
               ) : !data || data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={16} className="py-12 text-center text-slate-400">
+                  <td colSpan={17} className="py-12 text-center text-slate-400">
                     No stocks match the current filters. Try relaxing RS, PAT Growth, Market Cap, P/E, or Turnover thresholds.
                   </td>
                 </tr>
@@ -1246,7 +1288,7 @@ function ScreenerContent() {
                         onClick={() => toggleGroupCollapse(grp.industry)}
                         className="cursor-pointer border-y border-slate-200/80 bg-slate-50/95 transition hover:bg-slate-100/90 dark:border-slate-700/80 dark:bg-slate-800/70 dark:hover:bg-slate-800"
                       >
-                        <td colSpan={16} className="px-3 py-2">
+                        <td colSpan={17} className="px-3 py-2">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                               {collapsed ? (
@@ -1399,17 +1441,45 @@ function ScreenerContent() {
                             <td
                               className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
                               title={
+                                st.pat_qoq_q1 !== null && st.pat_qoq_q1 !== undefined
+                                  ? `QoQ PAT · Latest (${st.latest_quarter || "Q1"}): ${st.pat_qoq_q1 > 0 ? "+" : ""}${st.pat_qoq_q1.toFixed(1)}% · Prior Q2: ${st.pat_qoq_q2 !== null && st.pat_qoq_q2 !== undefined ? `${st.pat_qoq_q2 > 0 ? "+" : ""}${st.pat_qoq_q2.toFixed(1)}%` : "—"}`
+                                  : "Open stock chart to load live 8Q Revenue, PAT & EPS"
+                              }
+                            >
+                              {st.pat_qoq_q1 !== null && st.pat_qoq_q1 !== undefined ? (
+                                <span
+                                  className={`font-semibold ${
+                                    (st.pat_qoq_2q_min ?? -1) > 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : (st.pat_qoq_q1 ?? 0) >= 0
+                                        ? "text-slate-700 dark:text-slate-300"
+                                        : "text-rose-600 dark:text-rose-400"
+                                  }`}
+                                >
+                                  {st.pat_qoq_q1 > 0 ? "+" : ""}
+                                  {st.pat_qoq_q1.toFixed(0)}%
+                                  {st.pat_qoq_q2 !== null && st.pat_qoq_q2 !== undefined
+                                    ? ` / ${st.pat_qoq_q2 > 0 ? "+" : ""}${st.pat_qoq_q2.toFixed(0)}%`
+                                    : ""}
+                                </span>
+                              ) : (
+                                <span className="text-slate-300 dark:text-slate-600">—</span>
+                              )}
+                            </td>
+                            <td
+                              className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
+                              title={
                                 st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined
-                                  ? `QoQ PAT · Latest (${st.latest_quarter || "Q1"}): ${st.pat_yoy_q1 > 0 ? "+" : ""}${st.pat_yoy_q1.toFixed(1)}% · Prior Q2: ${st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined ? `${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(1)}%` : "—"}`
-                                  : "Open stock chart to load live 8Q Revenue & PAT"
+                                  ? `YoY PAT · Latest (${st.latest_quarter || "Q1"}): ${st.pat_yoy_q1 > 0 ? "+" : ""}${st.pat_yoy_q1.toFixed(1)}% · Prior Q2: ${st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined ? `${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(1)}%` : "—"}`
+                                  : "Open stock chart to load live 8Q Revenue, PAT & EPS"
                               }
                             >
                               {st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined ? (
                                 <span
                                   className={`font-semibold ${
-                                    (st.pat_yoy_2q_min ?? -1) > 0
+                                    (st.pat_yoy_2q_min ?? st.pat_yoy_q1) > 0
                                       ? "text-emerald-600 dark:text-emerald-400"
-                                      : (st.pat_yoy_q1 ?? 0) >= 0
+                                      : st.pat_yoy_q1 >= 0
                                         ? "text-slate-700 dark:text-slate-300"
                                         : "text-rose-600 dark:text-rose-400"
                                   }`}
@@ -1563,17 +1633,45 @@ function ScreenerContent() {
                     <td
                       className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
                       title={
+                        st.pat_qoq_q1 !== null && st.pat_qoq_q1 !== undefined
+                          ? `QoQ PAT · Latest (${st.latest_quarter || "Q1"}): ${st.pat_qoq_q1 > 0 ? "+" : ""}${st.pat_qoq_q1.toFixed(1)}% · Prior Q2: ${st.pat_qoq_q2 !== null && st.pat_qoq_q2 !== undefined ? `${st.pat_qoq_q2 > 0 ? "+" : ""}${st.pat_qoq_q2.toFixed(1)}%` : "—"}`
+                          : "Open stock chart to load live 8Q Revenue, PAT & EPS"
+                      }
+                    >
+                      {st.pat_qoq_q1 !== null && st.pat_qoq_q1 !== undefined ? (
+                        <span
+                          className={`font-semibold ${
+                            (st.pat_qoq_2q_min ?? -1) > 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : (st.pat_qoq_q1 ?? 0) >= 0
+                                ? "text-slate-700 dark:text-slate-300"
+                                : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {st.pat_qoq_q1 > 0 ? "+" : ""}
+                          {st.pat_qoq_q1.toFixed(0)}%
+                          {st.pat_qoq_q2 !== null && st.pat_qoq_q2 !== undefined
+                            ? ` / ${st.pat_qoq_q2 > 0 ? "+" : ""}${st.pat_qoq_q2.toFixed(0)}%`
+                            : ""}
+                        </span>
+                      ) : (
+                        <span className="text-slate-300 dark:text-slate-600">—</span>
+                      )}
+                    </td>
+                    <td
+                      className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
+                      title={
                         st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined
-                          ? `Latest (${st.latest_quarter || "Q1"}): ${st.pat_yoy_q1 > 0 ? "+" : ""}${st.pat_yoy_q1.toFixed(1)}% · Prior Q2: ${st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined ? `${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(1)}%` : "—"}`
-                          : "Open stock chart to load live 8Q Revenue & PAT"
+                          ? `YoY PAT · Latest (${st.latest_quarter || "Q1"}): ${st.pat_yoy_q1 > 0 ? "+" : ""}${st.pat_yoy_q1.toFixed(1)}% · Prior Q2: ${st.pat_yoy_q2 !== null && st.pat_yoy_q2 !== undefined ? `${st.pat_yoy_q2 > 0 ? "+" : ""}${st.pat_yoy_q2.toFixed(1)}%` : "—"}`
+                          : "Open stock chart to load live 8Q Revenue, PAT & EPS"
                       }
                     >
                       {st.pat_yoy_q1 !== null && st.pat_yoy_q1 !== undefined ? (
                         <span
                           className={`font-semibold ${
-                            (st.pat_yoy_2q_min ?? -1) > 0
+                            (st.pat_yoy_2q_min ?? st.pat_yoy_q1) > 0
                               ? "text-emerald-600 dark:text-emerald-400"
-                              : (st.pat_yoy_q1 ?? 0) >= 0
+                              : st.pat_yoy_q1 >= 0
                                 ? "text-slate-700 dark:text-slate-300"
                                 : "text-rose-600 dark:text-rose-400"
                           }`}

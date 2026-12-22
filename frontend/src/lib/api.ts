@@ -164,6 +164,7 @@ function filterAndSortStaticScreener(
   const peMin = numOrNull(params.pe_min);
   const peMax = numOrNull(params.pe_max);
   const patGrowth2qMin = numOrNull(params.pat_growth_2q_min);
+  const patGrowthYoyMin = numOrNull(params.pat_growth_yoy_min);
   const dma200Pos = String(params.dma200_pos || "any");
   const dma200DistMin = numOrNull(params.dma200_dist_min);
   const dma200DistMax = numOrNull(params.dma200_dist_max);
@@ -199,7 +200,16 @@ function filterAndSortStaticScreener(
     if (mcapMax !== null && (it.market_cap_cr === null || it.market_cap_cr > mcapMax)) continue;
     if (peMin !== null && (it.pe_ratio === null || it.pe_ratio < peMin)) continue;
     if (peMax !== null && (it.pe_ratio === null || it.pe_ratio > peMax)) continue;
-    if (patGrowth2qMin !== null && (it.pat_yoy_2q_min === null || it.pat_yoy_2q_min === undefined || it.pat_yoy_2q_min < patGrowth2qMin)) continue;
+    if (
+      patGrowth2qMin !== null &&
+      (it.pat_qoq_2q_min === null || it.pat_qoq_2q_min === undefined || it.pat_qoq_2q_min < patGrowth2qMin)
+    ) {
+      continue;
+    }
+    if (patGrowthYoyMin !== null) {
+      const patYoyEff = it.pat_yoy_2q_min ?? it.pat_yoy_q1 ?? null;
+      if (patYoyEff === null || patYoyEff < patGrowthYoyMin) continue;
+    }
     if (dma200Pos === "above" && (it.dma_200 === null || it.close === null || it.close <= it.dma_200)) continue;
     if (dma200Pos === "below" && (it.dma_200 === null || it.close === null || it.close >= it.dma_200)) continue;
     if (dma200DistMin !== null && (it.dist_dma_200_pct === null || it.dist_dma_200_pct < dma200DistMin)) continue;
@@ -232,8 +242,8 @@ function filterAndSortStaticScreener(
   const sortDir = String(params.sort_dir || "desc").toLowerCase() === "asc" ? 1 : -1;
 
   filtered.sort((a, b) => {
-    const va = a[sortBy];
-    const vb = b[sortBy];
+    const va = sortBy === "pat_yoy_2q_min" ? (a.pat_yoy_2q_min ?? a.pat_yoy_q1) : a[sortBy];
+    const vb = sortBy === "pat_yoy_2q_min" ? (b.pat_yoy_2q_min ?? b.pat_yoy_q1) : b[sortBy];
     if (va === null || va === undefined) return 1;
     if (vb === null || vb === undefined) return -1;
     if (typeof va === "string" && typeof vb === "string") {
@@ -341,6 +351,12 @@ export const api = {
       "PAT QoQ Q1 %",
       "PAT QoQ Q2 %",
       "PAT 2Q QoQ Min %",
+      "PAT YoY Q1 %",
+      "PAT YoY Q2 %",
+      "PAT 2Q YoY Min %",
+      "EPS Q1 (INR)",
+      "EPS QoQ Q1 %",
+      "EPS YoY Q1 %",
       "DMA 200",
       "% vs DMA 200",
       "20D Avg Turnover (Cr)",
@@ -364,9 +380,15 @@ export const api = {
           r.mansfield_rs ?? "",
           r.market_cap_cr ?? "",
           r.pe_ratio ?? "",
+          r.pat_qoq_q1 ?? "",
+          r.pat_qoq_q2 ?? "",
+          r.pat_qoq_2q_min ?? "",
           r.pat_yoy_q1 ?? "",
           r.pat_yoy_q2 ?? "",
           r.pat_yoy_2q_min ?? "",
+          r.eps_q1 ?? "",
+          r.eps_qoq_q1 ?? "",
+          r.eps_yoy_q1 ?? "",
           r.dma_200 ?? "",
           r.dist_dma_200_pct ?? "",
           r.avg_turnover_20_cr ?? "",

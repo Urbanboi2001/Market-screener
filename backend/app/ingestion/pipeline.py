@@ -327,8 +327,8 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                     fund_cache[sym] = existing_entry
                 save_fundamentals_cache(fund_cache)
 
-            # Hydrate & gently refresh quarterly Revenue/PAT growth (Screener.in cache)
-            sync_state.update(stage="quarterly", percent=83, message="Syncing quarterly Revenue & PAT growth...")
+            # Hydrate & gently refresh quarterly Revenue/PAT/EPS growth (yfinance / Screener.in cache)
+            sync_state.update(stage="quarterly", percent=83, message="Syncing quarterly Revenue, PAT & EPS growth...")
             priority_q_syms = [
                 r[0]
                 for r in con.execute(
@@ -346,10 +346,17 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
             if q_cache:
                 q_rows = [
                     (
+                        vals.get("pat_qoq_q1"),
+                        vals.get("pat_qoq_q2"),
+                        vals.get("pat_qoq_2q_min"),
+                        vals.get("rev_qoq_q1"),
                         vals.get("pat_yoy_q1"),
                         vals.get("pat_yoy_q2"),
                         vals.get("pat_yoy_2q_min"),
                         vals.get("rev_yoy_q1"),
+                        vals.get("eps_q1"),
+                        vals.get("eps_qoq_q1"),
+                        vals.get("eps_yoy_q1"),
                         vals.get("latest_quarter"),
                         sym,
                     )
@@ -360,26 +367,40 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                     con.executemany(
                         """
                         UPDATE stocks
-                        SET pat_yoy_q1 = ?,
+                        SET pat_qoq_q1 = ?,
+                            pat_qoq_q2 = ?,
+                            pat_qoq_2q_min = ?,
+                            rev_qoq_q1 = ?,
+                            pat_yoy_q1 = ?,
                             pat_yoy_q2 = ?,
                             pat_yoy_2q_min = ?,
                             rev_yoy_q1 = ?,
+                            eps_q1 = ?,
+                            eps_qoq_q1 = ?,
+                            eps_yoy_q1 = ?,
                             latest_quarter = ?
                         WHERE symbol = ?
                         """,
                         q_rows,
                     )
 
-        # Always hydrate quarterly PAT columns from disk cache even in recompute mode
+        # Always hydrate quarterly PAT/Rev/EPS columns from disk cache even in recompute mode
         if mode == "recompute":
             q_cache = load_quarterly_cache()
             if q_cache:
                 q_rows = [
                     (
+                        vals.get("pat_qoq_q1"),
+                        vals.get("pat_qoq_q2"),
+                        vals.get("pat_qoq_2q_min"),
+                        vals.get("rev_qoq_q1"),
                         vals.get("pat_yoy_q1"),
                         vals.get("pat_yoy_q2"),
                         vals.get("pat_yoy_2q_min"),
                         vals.get("rev_yoy_q1"),
+                        vals.get("eps_q1"),
+                        vals.get("eps_qoq_q1"),
+                        vals.get("eps_yoy_q1"),
                         vals.get("latest_quarter"),
                         sym,
                     )
@@ -389,10 +410,17 @@ def run_sync_pipeline(mode: str = "auto", max_symbols: Optional[int] = None) -> 
                     con.executemany(
                         """
                         UPDATE stocks
-                        SET pat_yoy_q1 = ?,
+                        SET pat_qoq_q1 = ?,
+                            pat_qoq_q2 = ?,
+                            pat_qoq_2q_min = ?,
+                            rev_qoq_q1 = ?,
+                            pat_yoy_q1 = ?,
                             pat_yoy_q2 = ?,
                             pat_yoy_2q_min = ?,
                             rev_yoy_q1 = ?,
+                            eps_q1 = ?,
+                            eps_qoq_q1 = ?,
+                            eps_yoy_q1 = ?,
                             latest_quarter = ?
                         WHERE symbol = ?
                         """,

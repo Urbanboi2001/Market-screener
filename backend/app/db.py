@@ -32,10 +32,17 @@ CREATE TABLE IF NOT EXISTS stocks (
     shares_outstanding DOUBLE,
     market_cap_cr DOUBLE,
     pe_ratio DOUBLE,
+    pat_qoq_q1 DOUBLE,
+    pat_qoq_q2 DOUBLE,
+    pat_qoq_2q_min DOUBLE,
+    rev_qoq_q1 DOUBLE,
     pat_yoy_q1 DOUBLE,
     pat_yoy_q2 DOUBLE,
     pat_yoy_2q_min DOUBLE,
     rev_yoy_q1 DOUBLE,
+    eps_q1 DOUBLE,
+    eps_qoq_q1 DOUBLE,
+    eps_yoy_q1 DOUBLE,
     latest_quarter VARCHAR,
     fundamentals_updated_at TIMESTAMP
 );
@@ -171,10 +178,17 @@ def init_db(db_path: Optional[Path] = None) -> None:
         con.execute(SCHEMA_SQL)
         # Safe additive migrations for existing databases
         con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS pe_ratio DOUBLE")
+        con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS pat_qoq_q1 DOUBLE")
+        con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS pat_qoq_q2 DOUBLE")
+        con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS pat_qoq_2q_min DOUBLE")
+        con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS rev_qoq_q1 DOUBLE")
         con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS pat_yoy_q1 DOUBLE")
         con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS pat_yoy_q2 DOUBLE")
         con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS pat_yoy_2q_min DOUBLE")
         con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS rev_yoy_q1 DOUBLE")
+        con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS eps_q1 DOUBLE")
+        con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS eps_qoq_q1 DOUBLE")
+        con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS eps_yoy_q1 DOUBLE")
         con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS latest_quarter VARCHAR")
         con.execute("ALTER TABLE daily_metrics ADD COLUMN IF NOT EXISTS rs_3m_rating INTEGER")
         # Ensure a default watchlist exists

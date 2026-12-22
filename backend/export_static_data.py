@@ -114,10 +114,17 @@ def export_all_static_data() -> None:
                 m.mansfield_rs,
                 m.market_cap_cr,
                 s.pe_ratio,
+                s.pat_qoq_q1,
+                s.pat_qoq_q2,
+                s.pat_qoq_2q_min,
+                s.rev_qoq_q1,
                 s.pat_yoy_q1,
                 s.pat_yoy_q2,
                 s.pat_yoy_2q_min,
                 s.rev_yoy_q1,
+                s.eps_q1,
+                s.eps_qoq_q1,
+                s.eps_yoy_q1,
                 s.latest_quarter,
                 m.dma_20,
                 m.dma_50,
@@ -168,10 +175,17 @@ def export_all_static_data() -> None:
                 "mansfield_rs": clean_num(r.mansfield_rs, 2),
                 "market_cap_cr": clean_num(r.market_cap_cr, 1),
                 "pe_ratio": clean_num(r.pe_ratio, 2),
+                "pat_qoq_q1": clean_num(r.pat_qoq_q1, 1),
+                "pat_qoq_q2": clean_num(r.pat_qoq_q2, 1),
+                "pat_qoq_2q_min": clean_num(r.pat_qoq_2q_min, 1),
+                "rev_qoq_q1": clean_num(r.rev_qoq_q1, 1),
                 "pat_yoy_q1": clean_num(r.pat_yoy_q1, 1),
                 "pat_yoy_q2": clean_num(r.pat_yoy_q2, 1),
                 "pat_yoy_2q_min": clean_num(r.pat_yoy_2q_min, 1),
                 "rev_yoy_q1": clean_num(r.rev_yoy_q1, 1),
+                "eps_q1": clean_num(r.eps_q1, 2),
+                "eps_qoq_q1": clean_num(r.eps_qoq_q1, 1),
+                "eps_yoy_q1": clean_num(r.eps_yoy_q1, 1),
                 "latest_quarter": r.latest_quarter if isinstance(r.latest_quarter, str) else None,
                 "dma_20": clean_num(r.dma_20, 2),
                 "dma_50": clean_num(r.dma_50, 2),
@@ -207,10 +221,17 @@ def export_all_static_data() -> None:
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
                     "market_cap_cr": clean_num(r.market_cap_cr, 1),
                     "pe_ratio": clean_num(r.pe_ratio, 2),
+                    "pat_qoq_q1": clean_num(r.pat_qoq_q1, 1),
+                    "pat_qoq_q2": clean_num(r.pat_qoq_q2, 1),
+                    "pat_qoq_2q_min": clean_num(r.pat_qoq_2q_min, 1),
+                    "rev_qoq_q1": clean_num(r.rev_qoq_q1, 1),
                     "pat_yoy_q1": clean_num(r.pat_yoy_q1, 1),
                     "pat_yoy_q2": clean_num(r.pat_yoy_q2, 1),
                     "pat_yoy_2q_min": clean_num(r.pat_yoy_2q_min, 1),
                     "rev_yoy_q1": clean_num(r.rev_yoy_q1, 1),
+                    "eps_q1": clean_num(r.eps_q1, 2),
+                    "eps_qoq_q1": clean_num(r.eps_qoq_q1, 1),
+                    "eps_yoy_q1": clean_num(r.eps_yoy_q1, 1),
                     "latest_quarter": r.latest_quarter if isinstance(r.latest_quarter, str) else None,
                     "dma_20": clean_num(r.dma_20, 2),
                     "dma_50": clean_num(r.dma_50, 2),
@@ -292,13 +313,14 @@ def export_all_static_data() -> None:
                 for r in grp.itertuples(index=False)
             ]
             q_entry = q_cache.get(str(sym))
-            q_list = q_entry.get("quarters", []) if q_entry else []
+            q_list = q_entry.get("quarters", [])[-8:] if q_entry else []
+            has_full_enriched = len(q_list) >= 8 and any(item.get("eps") is not None for item in q_list)
             payload = {
                 **meta,
                 "in_watchlist": False,
                 "latest_date": str(latest_date)[:10],
                 "series": series,
-                **({"quarters": q_list} if len(q_list) >= 8 else {}),
+                **({"quarters": q_list} if has_full_enriched else {}),
             }
             # Filename uses exact uppercase symbol (URL-safe on NSE except '&' which works on Linux/Windows/Vercel)
             _write_json(STOCKS_DIR / f"{sym}.json", payload)

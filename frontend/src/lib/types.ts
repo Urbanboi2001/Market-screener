@@ -94,9 +94,14 @@ export interface TodaysActionResponse {
 export interface QuarterlyMetric {
   q: string;
   rev: number | null;
+  rev_qoq?: number | null;
   rev_yoy: number | null;
   pat: number | null;
+  pat_qoq?: number | null;
   pat_yoy: number | null;
+  eps?: number | null;
+  eps_qoq?: number | null;
+  eps_yoy?: number | null;
 }
 
 export interface ScreenerStock {
@@ -110,10 +115,17 @@ export interface ScreenerStock {
   mansfield_rs: number | null;
   market_cap_cr: number | null;
   pe_ratio: number | null;
+  pat_qoq_q1?: number | null;
+  pat_qoq_q2?: number | null;
+  pat_qoq_2q_min?: number | null;
+  rev_qoq_q1?: number | null;
   pat_yoy_q1?: number | null;
   pat_yoy_q2?: number | null;
   pat_yoy_2q_min?: number | null;
   rev_yoy_q1?: number | null;
+  eps_q1?: number | null;
+  eps_qoq_q1?: number | null;
+  eps_yoy_q1?: number | null;
   latest_quarter?: string | null;
   dma_20: number | null;
   dma_50: number | null;
@@ -161,10 +173,17 @@ export interface StockDetailResponse {
     mansfield_rs: number | null;
     market_cap_cr: number | null;
     pe_ratio: number | null;
+    pat_qoq_q1?: number | null;
+    pat_qoq_q2?: number | null;
+    pat_qoq_2q_min?: number | null;
+    rev_qoq_q1?: number | null;
     pat_yoy_q1?: number | null;
     pat_yoy_q2?: number | null;
     pat_yoy_2q_min?: number | null;
     rev_yoy_q1?: number | null;
+    eps_q1?: number | null;
+    eps_qoq_q1?: number | null;
+    eps_yoy_q1?: number | null;
     latest_quarter?: string | null;
     dma_20: number | null;
     dma_50: number | null;
@@ -230,10 +249,17 @@ export interface Watchlist {
     mansfield_rs: number | null;
     market_cap_cr: number | null;
     pe_ratio: number | null;
+    pat_qoq_q1?: number | null;
+    pat_qoq_q2?: number | null;
+    pat_qoq_2q_min?: number | null;
+    rev_qoq_q1?: number | null;
     pat_yoy_q1?: number | null;
     pat_yoy_q2?: number | null;
     pat_yoy_2q_min?: number | null;
     rev_yoy_q1?: number | null;
+    eps_q1?: number | null;
+    eps_qoq_q1?: number | null;
+    eps_yoy_q1?: number | null;
     latest_quarter?: string | null;
     dma_200: number | null;
     dist_dma_200_pct: number | null;
