@@ -13,6 +13,8 @@ Computes:
 import json
 import logging
 import re
+import statistics
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
@@ -26,6 +28,16 @@ logger = logging.getLogger(__name__)
 
 QUARTERLY_CACHE_PATH = DATA_DIR / "quarterly_fundamentals.json"
 QUARTERLY_TTL_DAYS = 21
+QUARTERLY_SCHEMA_VERSION = 3
+
+# Known NSE tickers whose Yahoo Finance quarterly_income_stmt is reported in USD (not INR).
+# These are always routed to Screener.in so values stay in ₹ Crores / ₹ EPS.
+_KNOWN_NON_INR_YF_SYMBOLS = {"INFY"}
+
+# Sanity upper bounds (₹ Crores) for a single quarter of any NSE company
+# (India's largest company RELIANCE is ~₹3.3L Cr rev / ~₹30k Cr PAT per quarter).
+_MAX_SINGLE_Q_REV_CR = 500_000.0
+_MAX_SINGLE_Q_PAT_CR = 150_000.0
 
 _HEADERS = {
     "User-Agent": (
@@ -111,12 +123,58 @@ def _compute_growth_pct(
 _compute_yoy_pct = _compute_growth_pct
 
 
+def sanitize_scale_outliers(raw_quarters: List[dict]) -> Tuple[List[dict], bool]:
+    """
+    Guards against Yahoo Finance 100x/1000x unit-entry glitches (e.g. ADANIENT
+    ₹37,21,562 Cr single-quarter revenue). Returns (cleaned_quarters, had_outlier).
+    """
+    pos_revs = [
+        float(item["rev"])
+        for item in raw_quarters
+        if item.get("rev") is not None and float(item["rev"]) > 0
+    ]
+    pos_pats = [
+        abs(float(item["pat"]))
+        for item in raw_quarters
+        if item.get("pat") is not None and abs(float(item["pat"])) > 0
+    ]
+    med_rev = statistics.median(pos_revs) if len(pos_revs) >= 3 else None
+    med_pat = statistics.median(pos_pats) if len(pos_pats) >= 3 else None
+
+    cleaned: List[dict] = []
+    had_outlier = False
+    for item in raw_quarters:
+        rev = item.get("rev")
+        pat = item.get("pat")
+        eps = item.get("eps")
+
+        if rev is not None:
+            r_val = float(rev)
+            if r_val > _MAX_SINGLE_Q_REV_CR:
+                rev = None
+                had_outlier = True
+            elif med_rev is not None and med_rev > 10.0 and r_val > med_rev * 20.0:
+                # Confirm PAT didn't jump by a similar factor (real step-change/merger)
+                p_ratio = (abs(float(pat)) / med_pat) if (pat is not None and med_pat and med_pat > 1.0) else 1.0
+                if p_ratio < 10.0:
+                    rev = None
+                    had_outlier = True
+
+        if pat is not None and abs(float(pat)) > _MAX_SINGLE_Q_PAT_CR:
+            pat = None
+            had_outlier = True
+
+        cleaned.append({"q": item.get("q"), "rev": rev, "pat": pat, "eps": eps})
+
+    return cleaned, had_outlier
+
+
 def build_quarterly_payload(
     raw_quarters: List[dict],
     source: Optional[str] = None,
     max_stored: int = 12,
     updated_at: Optional[str] = None,
-    schema_v: Optional[int] = 2,
+    schema_v: Optional[int] = QUARTERLY_SCHEMA_VERSION,
 ) -> Optional[dict]:
     """
     Given raw quarter dicts [{q, rev, pat, eps}], deduplicates, sorts chronologically,
@@ -254,11 +312,28 @@ def build_quarterly_payload(
 
 def merge_quarterly_entries(existing: Optional[dict], fresh: dict) -> dict:
     """
-    Merges existing cached quarters with newly fetched quarters so historical quarters
-    (e.g. from Screener.in or earlier yfinance syncs) accumulate over time and unlock
-    both Q1 and Q2 YoY coverage across the NSE universe.
+    Merges existing cached quarters with newly fetched quarters ONLY when both entries
+    share the exact same accounting source (e.g. yfinance + yfinance, or screener + screener).
+    Never mixes Screener.in and Yahoo Finance quarters in the same time series, because
+    their revenue/PAT definitions differ for banks, conglomerates, and USD-reporting IT firms.
     """
     if not existing or not existing.get("quarters"):
+        return fresh
+
+    existing_src = existing.get("source") or "screener"
+    fresh_src = fresh.get("source") or "screener"
+
+    # Never mix two different sources in one quarter array
+    if existing_src != fresh_src:
+        # Screener.in is always preferred over Yahoo Finance when fresh/current
+        if fresh_src == "screener":
+            return fresh
+        if existing_src == "screener" and existing.get("schema_v", 0) >= QUARTERLY_SCHEMA_VERSION:
+            return existing
+        return fresh
+
+    # Also avoid merging old pre-v3 Yahoo entries (which used ex-minority PAT or mixed sources)
+    if fresh_src == "yfinance" and existing.get("schema_v", 0) < QUARTERLY_SCHEMA_VERSION:
         return fresh
 
     merged_raw: List[dict] = []
@@ -282,12 +357,12 @@ def merge_quarterly_entries(existing: Optional[dict], fresh: dict) -> dict:
             }
         )
 
-    source = fresh.get("source") or existing.get("source")
     rebuilt = build_quarterly_payload(
         merged_raw,
-        source=source,
+        source=fresh_src,
         max_stored=12,
         updated_at=fresh.get("updated_at"),
+        schema_v=fresh.get("schema_v", QUARTERLY_SCHEMA_VERSION),
     )
     return rebuilt or fresh
 
@@ -362,10 +437,10 @@ def parse_screener_quarters_html(html: str) -> Optional[dict]:
 def fetch_quarterly_for_symbol(symbol: str, client: httpx.Client) -> Tuple[str, Optional[dict], int]:
     """
     Returns (symbol, parsed_dict_or_None, http_status).
-    Tries consolidated page first, falls back to standalone if consolidated has < 4 quarters.
+    Tries consolidated page first (matching Screener.in's default view), falling back
+    to standalone only when consolidated has no quarterly table.
     """
     sym = symbol.strip().upper()
-    best: Optional[dict] = None
     last_status = 0
 
     for suffix in ("/consolidated/", "/"):
@@ -377,63 +452,59 @@ def fetch_quarterly_for_symbol(symbol: str, client: httpx.Client) -> Tuple[str, 
                 return sym, None, 429
             if r.status_code == 200:
                 parsed = parse_screener_quarters_html(r.text)
-                if parsed:
-                    if best is None or len(parsed["quarters"]) > len(best["quarters"]):
-                        best = parsed
-                    # If consolidated already has >= 6 quarters and valid QoQ/YoY PAT, no need for second hit
-                    if len(parsed["quarters"]) >= 6 and (
-                        parsed.get("pat_qoq_q1") is not None or parsed.get("pat_yoy_q1") is not None
-                    ):
-                        return sym, best, 200
+                if parsed and len(parsed["quarters"]) >= 2:
+                    return sym, parsed, 200
         except Exception:
             continue
 
-    return sym, best, last_status
+    return sym, None, last_status
+
+
+def _first_valid_from_rows(rows: List, col) -> Optional[float]:
+    for row in rows:
+        raw = row.get(col)
+        if raw is not None and raw == raw:
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                continue
+    return None
 
 
 def fetch_quarterly_yfinance_symbol(symbol: str) -> Tuple[str, Optional[dict]]:
     """
     Fast parallel fetcher for last 4-6 quarters of Revenue, PAT & EPS via Yahoo Finance (.NS).
-    Computes exact date-matched QoQ and YoY growth across the NSE universe.
+    Uses per-column fallback prioritizing Total Net Profit (incl. noncontrolling interests)
+    and Basic EPS to stay aligned with Screener.in, rejects non-INR (USD) statements,
+    and sanitizes Yahoo Finance 100x scale outliers.
     """
     sym = symbol.strip().upper()
+    if sym in _KNOWN_NON_INR_YF_SYMBOLS:
+        return sym, None
+
     try:
         tk = yf.Ticker(f"{sym}.NS")
         q = tk.quarterly_income_stmt
         if q is None or q.empty:
             return sym, None
 
-        pat_row = None
-        for key in (
-            "Net Income",
-            "Net Income Common Stockholders",
-            "Net Income Including Noncontrolling Interests",
-            "Net Income Continuous Operations",
-        ):
-            if key in q.index:
-                pat_row = q.loc[key]
-                break
+        # Prioritize Total Consolidated Net Profit (incl. minority interest) to match Screener.in
+        pat_rows = [
+            q.loc[k]
+            for k in (
+                "Net Income Including Noncontrolling Interests",
+                "Net Income",
+                "Net Income Common Stockholders",
+                "Net Income Continuous Operations",
+            )
+            if k in q.index
+        ]
+        rev_rows = [q.loc[k] for k in ("Total Revenue", "Operating Revenue") if k in q.index]
+        # Prioritize Basic EPS to match Screener.in's "EPS in Rs"
+        eps_rows = [q.loc[k] for k in ("Basic EPS", "Diluted EPS") if k in q.index]
+        shares_rows = [q.loc[k] for k in ("Basic Average Shares", "Diluted Average Shares") if k in q.index]
 
-        rev_row = None
-        for key in ("Total Revenue", "Operating Revenue"):
-            if key in q.index:
-                rev_row = q.loc[key]
-                break
-
-        eps_row = None
-        for key in ("Diluted EPS", "Basic EPS"):
-            if key in q.index:
-                eps_row = q.loc[key]
-                break
-
-        shares_row = None
-        if eps_row is None:
-            for key in ("Diluted Average Shares", "Basic Average Shares"):
-                if key in q.index:
-                    shares_row = q.loc[key]
-                    break
-
-        if pat_row is None and rev_row is None and eps_row is None:
+        if not pat_rows and not rev_rows and not eps_rows:
             return sym, None
 
         raw_quarters: List[dict] = []
@@ -443,26 +514,18 @@ def fetch_quarterly_yfinance_symbol(symbol: str) -> Tuple[str, Optional[dict]]:
             except Exception:
                 continue
 
-            raw_p = pat_row.get(col) if pat_row is not None else None
-            pat_val = None
-            if raw_p is not None and raw_p == raw_p:
-                pat_val = round(float(raw_p) / 1e7, 2)
+            raw_p = _first_valid_from_rows(pat_rows, col)
+            pat_val = round(raw_p / 1e7, 2) if raw_p is not None else None
 
-            rev_val = None
-            if rev_row is not None:
-                raw_r = rev_row.get(col)
-                if raw_r is not None and raw_r == raw_r:
-                    rev_val = round(float(raw_r) / 1e7, 2)
+            raw_r = _first_valid_from_rows(rev_rows, col)
+            rev_val = round(raw_r / 1e7, 2) if raw_r is not None else None
 
-            eps_val = None
-            if eps_row is not None:
-                raw_e = eps_row.get(col)
-                if raw_e is not None and raw_e == raw_e:
-                    eps_val = round(float(raw_e), 2)
-            elif shares_row is not None and raw_p is not None and raw_p == raw_p:
-                raw_s = shares_row.get(col)
-                if raw_s is not None and raw_s == raw_s and float(raw_s) > 0:
-                    eps_val = round(float(raw_p) / float(raw_s), 2)
+            raw_e = _first_valid_from_rows(eps_rows, col)
+            eps_val = round(raw_e, 2) if raw_e is not None else None
+            if eps_val is None and raw_p is not None and shares_rows:
+                raw_s = _first_valid_from_rows(shares_rows, col)
+                if raw_s is not None and raw_s > 0:
+                    eps_val = round(raw_p / raw_s, 2)
 
             if pat_val is not None or rev_val is not None or eps_val is not None:
                 raw_quarters.append(
@@ -477,9 +540,96 @@ def fetch_quarterly_yfinance_symbol(symbol: str) -> Tuple[str, Optional[dict]]:
         if len(raw_quarters) < 2:
             return sym, None
 
-        return sym, build_quarterly_payload(raw_quarters, source="yfinance", max_stored=12)
+        # Dynamic guard: if EPS looks suspiciously tiny for a profitable company, verify financialCurrency == INR
+        latest_raw = sorted(raw_quarters, key=lambda x: _parse_quarter_month_idx(x["q"]) or 0)[-1]
+        if (
+            latest_raw.get("eps") is not None
+            and 0 < abs(latest_raw["eps"]) < 1.0
+            and latest_raw.get("pat") is not None
+            and latest_raw["pat"] > 20.0
+        ):
+            try:
+                fin_ccy = (tk.info or {}).get("financialCurrency")
+                if fin_ccy and str(fin_ccy).upper() != "INR":
+                    logger.info("Skipping yfinance for %s (non-INR financialCurrency=%s)", sym, fin_ccy)
+                    return sym, None
+            except Exception:
+                pass
+
+        cleaned_quarters, had_outlier = sanitize_scale_outliers(raw_quarters)
+        payload = build_quarterly_payload(cleaned_quarters, source="yfinance", max_stored=12)
+        if payload and had_outlier:
+            payload["needs_screener"] = True
+        return sym, payload
     except Exception:
         return sym, None
+
+
+def refresh_screener_priority_batch(
+    cache: Dict[str, dict],
+    priority_symbols: List[str],
+    max_screener_fetch: int = 45,
+    ttl_days: int = QUARTERLY_TTL_DAYS,
+    delay_seconds: float = 0.85,
+) -> int:
+    """
+    Politely fetches authoritative Screener.in consolidated Revenue, PAT & EPS for
+    priority symbols (Nifty 50 / Nifty 500 leaders + USD/outlier Yahoo symbols).
+    Stops immediately on HTTP 429 to respect Screener.in rate limits.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(days=ttl_days)
+    targets: List[str] = []
+    seen = set()
+
+    # Always prioritize USD-reporting and Yahoo scale-outlier symbols first
+    extra_priority = list(_KNOWN_NON_INR_YF_SYMBOLS) + [
+        sym for sym, entry in cache.items() if entry.get("needs_screener")
+    ]
+    for sym in extra_priority + priority_symbols:
+        s = sym.strip().upper()
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        existing = cache.get(s)
+        if (
+            existing
+            and existing.get("source") == "screener"
+            and existing.get("schema_v", 0) >= QUARTERLY_SCHEMA_VERSION
+            and existing.get("updated_at")
+        ):
+            try:
+                dt = datetime.fromisoformat(existing["updated_at"].replace("Z", "+00:00"))
+                if dt > cutoff and existing.get("latest_quarter"):
+                    continue
+            except Exception:
+                pass
+        targets.append(s)
+        if len(targets) >= max_screener_fetch:
+            break
+
+    if not targets:
+        return 0
+
+    logger.info("Fetching authoritative Screener.in quarterly financials for up to %d priority symbols...", len(targets))
+    updated = 0
+    with httpx.Client(headers=_HEADERS) as client:
+        for i, sym in enumerate(targets):
+            if i > 0:
+                time.sleep(delay_seconds)
+            sym_out, parsed, status = fetch_quarterly_for_symbol(sym, client)
+            if status == 429:
+                logger.info("Screener.in rate limit (429) reached after %d symbols; pausing until next run.", updated)
+                break
+            if parsed:
+                cache[sym_out] = merge_quarterly_entries(cache.get(sym_out), parsed)
+                updated += 1
+                if updated % 15 == 0:
+                    save_quarterly_cache(cache)
+
+    if updated > 0:
+        save_quarterly_cache(cache)
+    logger.info("Screener.in priority sync complete: +%d symbols refreshed", updated)
+    return updated
 
 
 def refresh_quarterly_cache_batch(
@@ -489,18 +639,26 @@ def refresh_quarterly_cache_batch(
     ttl_days: int = QUARTERLY_TTL_DAYS,
 ) -> Dict[str, dict]:
     """
-    Fast parallel quarterly Revenue, PAT & EPS cache refresher across all NSE equities using
-    Yahoo Finance quarterly income statements (21-day TTL). Merges newly fetched quarters
-    with previously cached quarters to accumulate richer YoY history over time.
+    Hybrid quarterly Revenue, PAT & EPS refresher:
+      1. Politely fetches top priority & USD/outlier symbols directly from Screener.in.
+      2. Refreshes remaining NSE equities in parallel via Yahoo Finance (21-day TTL),
+         never overwriting fresh Screener.in entries or mixing sources.
     """
     cache = load_quarterly_cache()
     cutoff = datetime.now(timezone.utc) - timedelta(days=ttl_days)
 
+    # Pass 1: Polite Screener.in sync for top leaders + USD/outlier symbols
+    try:
+        refresh_screener_priority_batch(cache, priority_symbols, max_screener_fetch=45, ttl_days=ttl_days)
+    except Exception as exc:
+        logger.warning("Screener.in priority pass failed (continuing with yfinance): %s", exc)
+
+    # Pass 2: Fast parallel Yahoo Finance sync for remaining symbols
     to_fetch: List[str] = []
     seen = set()
     for sym in priority_symbols:
         s = sym.strip().upper()
-        if not s or s in seen:
+        if not s or s in seen or s in _KNOWN_NON_INR_YF_SYMBOLS:
             continue
         seen.add(s)
         existing = cache.get(s)
@@ -510,7 +668,7 @@ def refresh_quarterly_cache_batch(
                 if (
                     dt > cutoff
                     and existing.get("latest_quarter")
-                    and existing.get("schema_v") == 2
+                    and existing.get("schema_v", 0) >= QUARTERLY_SCHEMA_VERSION
                 ):
                     continue
             except Exception:
@@ -553,4 +711,5 @@ def refresh_quarterly_cache_batch(
     save_quarterly_cache(cache)
     logger.info("Quarterly fundamentals sync complete: +%d updated (%d total cached)", fetched_ok, len(cache))
     return cache
+
 

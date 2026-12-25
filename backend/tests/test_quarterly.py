@@ -1,7 +1,9 @@
 from app.ingestion.quarterly import (
+    QUARTERLY_SCHEMA_VERSION,
     build_quarterly_payload,
     merge_quarterly_entries,
     parse_screener_quarters_html,
+    sanitize_scale_outliers,
 )
 
 
@@ -144,3 +146,50 @@ def test_merge_quarterly_entries_accumulates_history():
     assert merged["pat_yoy_q2"] == 50.0   # Jun 2026 (15) vs Jun 2025 (10)
     assert merged["pat_yoy_2q_min"] == 50.0
     assert merged["eps_yoy_q1"] == 100.0
+
+
+def test_merge_never_mixes_screener_and_yfinance_sources():
+    screener_entry = build_quarterly_payload(
+        [
+            {"q": "Jun 2025", "rev": 125729.0, "pat": 21201.0, "eps": 23.0},
+            {"q": "Sep 2025", "rev": 128000.0, "pat": 21861.0, "eps": 23.5},
+        ],
+        source="screener",
+        schema_v=QUARTERLY_SCHEMA_VERSION,
+    )
+    yf_entry = build_quarterly_payload(
+        [
+            {"q": "Sep 2025", "rev": 67494.0, "pat": 21861.0, "eps": 22.8},
+            {"q": "Dec 2025", "rev": 71450.0, "pat": 21317.0, "eps": 23.1},
+        ],
+        source="yfinance",
+        schema_v=QUARTERLY_SCHEMA_VERSION,
+    )
+    assert screener_entry is not None and yf_entry is not None
+
+    # Fresh yfinance must NOT overwrite or blend into a current v3 Screener.in entry
+    kept = merge_quarterly_entries(screener_entry, yf_entry)
+    assert kept["source"] == "screener"
+    assert len(kept["quarters"]) == 2
+    assert kept["quarters"][0]["rev"] == 125729.0
+
+    # Fresh Screener.in replaces yfinance cleanly without keeping Yahoo quarters
+    replaced = merge_quarterly_entries(yf_entry, screener_entry)
+    assert replaced["source"] == "screener"
+    assert all(q["rev"] > 100000 for q in replaced["quarters"])
+
+
+def test_sanitize_scale_outliers_removes_yahoo_100x_glitch():
+    raw = [
+        {"q": "Sep 2025", "rev": 21248.0, "pat": 3199.0, "eps": 27.5},
+        {"q": "Dec 2025", "rev": 24820.0, "pat": 580.0, "eps": 5.0},
+        {"q": "Mar 2026", "rev": 26966.0, "pat": 3845.0, "eps": 33.0},
+        {"q": "Jun 2026", "rev": 32924.0, "pat": -1160.0, "eps": -8.9},
+        {"q": "Sep 2026", "rev": 3721562.0, "pat": 1492.0, "eps": 11.05},  # 100x glitch
+    ]
+    cleaned, had_outlier = sanitize_scale_outliers(raw)
+    assert had_outlier is True
+    assert cleaned[-1]["rev"] is None
+    assert cleaned[-1]["pat"] == 1492.0
+    assert cleaned[0]["rev"] == 21248.0
+

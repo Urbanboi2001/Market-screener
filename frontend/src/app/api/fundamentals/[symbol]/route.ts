@@ -248,8 +248,11 @@ export async function GET(
     Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
   };
 
-  let best: CachedFundamentals | null = null;
-  for (const suffix of ["/consolidated/", "/"]) {
+  let best: (CachedFundamentals & { basis?: "consolidated" | "standalone" }) | null = null;
+  for (const [suffix, basis] of [
+    ["/consolidated/", "consolidated"],
+    ["/", "standalone"],
+  ] as const) {
     try {
       const res = await fetch(`https://www.screener.in/company/${encodeURIComponent(sym)}${suffix}`, {
         headers,
@@ -265,13 +268,10 @@ export async function GET(
       if (!res.ok) continue;
       const html = await res.text();
       const parsed = parseScreenerQuartersHtml(sym, html);
-      if (parsed) {
-        if (!best || parsed.quarters.length > best.quarters.length) {
-          best = parsed;
-        }
-        if (parsed.quarters.length >= 6 && (parsed.pat_qoq_q1 !== null || parsed.pat_yoy_q1 !== null)) {
-          break;
-        }
+      if (parsed && parsed.quarters.length >= 2) {
+        best = { ...parsed, basis };
+        // Prefer consolidated whenever available (matches Screener.in's default view)
+        break;
       }
     } catch {
       continue;

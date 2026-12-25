@@ -314,7 +314,13 @@ def export_all_static_data() -> None:
             ]
             q_entry = q_cache.get(str(sym))
             q_list = q_entry.get("quarters", [])[-8:] if q_entry else []
-            has_full_enriched = len(q_list) >= 8 and any(item.get("eps") is not None for item in q_list)
+            has_full_enriched = (
+                bool(q_entry)
+                and q_entry.get("source") == "screener"
+                and q_entry.get("schema_v", 0) >= 3
+                and len(q_list) >= 8
+                and any(item.get("eps") is not None for item in q_list)
+            )
             payload = {
                 **meta,
                 "in_watchlist": False,

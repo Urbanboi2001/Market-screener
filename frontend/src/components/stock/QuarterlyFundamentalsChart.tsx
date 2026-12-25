@@ -206,7 +206,7 @@ export function QuarterlyFundamentalsChart({ symbol, initialQuarters }: Props) {
               Quarterly Revenue, PAT &amp; EPS Growth (Last 8 Quarters)
             </h3>
             <p className="text-[10px] text-slate-400">
-              Consolidated financials (₹ Cr / EPS ₹) + QoQ &amp; YoY Growth % (via Screener.in)
+              Operating Sales, Total Net Profit (₹ Cr) &amp; Basic EPS (₹) · QoQ &amp; YoY % (via Screener.in)
             </p>
           </div>
         </div>
