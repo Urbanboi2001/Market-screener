@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Area,
   CartesianGrid,
@@ -18,6 +18,8 @@ import {
   ArrowUpRight,
   Briefcase,
   CandlestickChart as CandleIcon,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   Eye,
   EyeOff,
@@ -51,6 +53,8 @@ import type { StockChartRange } from "@/components/stock/StockDrawerContext";
 interface Props {
   symbol: string;
   initialRange?: StockChartRange;
+  symbols?: string[];
+  onSelectSymbol?: (symbol: string) => void;
   onClose: () => void;
 }
 
@@ -292,7 +296,14 @@ function CustomPriceTooltip({ active, label, payload, tradesByDate }: PriceToolt
 
 const LS_CHART_MODE_KEY = "marketpulse_chart_mode_v1";
 
-export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
+export function StockDetailDrawer({
+  symbol,
+  initialRange,
+  symbols,
+  onSelectSymbol,
+  onClose,
+}: Props) {
+  const drawerRef = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState<StockChartRange>(initialRange || "1Y");
   const [chartMode, setChartMode] = useState<"candles" | "line">("candles");
   const [candleTimeframe, setCandleTimeframe] = useState<"D" | "W">("D");
@@ -302,6 +313,26 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
   const [inWatchlist, setInWatchlist] = useState(false);
   const [stockTransactions, setStockTransactions] = useState<PortfolioTransaction[]>([]);
   const [showTrades, setShowTrades] = useState(true);
+
+  const currentIndex = useMemo(() => {
+    if (!symbols || symbols.length <= 1) return -1;
+    return symbols.indexOf(symbol.toUpperCase());
+  }, [symbols, symbol]);
+
+  const canNavigate =
+    currentIndex >= 0 && Boolean(symbols && symbols.length > 1) && Boolean(onSelectSymbol);
+  const hasPrev = canNavigate && currentIndex > 0;
+  const hasNext = canNavigate && Boolean(symbols) && currentIndex < (symbols?.length ?? 0) - 1;
+  const prevSymbol = hasPrev && symbols ? symbols[currentIndex - 1] : null;
+  const nextSymbol = hasNext && symbols ? symbols[currentIndex + 1] : null;
+
+  const goPrev = useCallback(() => {
+    if (prevSymbol && onSelectSymbol) onSelectSymbol(prevSymbol);
+  }, [prevSymbol, onSelectSymbol]);
+
+  const goNext = useCallback(() => {
+    if (nextSymbol && onSelectSymbol) onSelectSymbol(nextSymbol);
+  }, [nextSymbol, onSelectSymbol]);
 
   useEffect(() => {
     try {
@@ -322,8 +353,14 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
   };
 
   useEffect(() => {
-    setRange(initialRange || "1Y");
-  }, [symbol, initialRange]);
+    if (initialRange) {
+      setRange(initialRange);
+    }
+  }, [initialRange]);
+
+  useEffect(() => {
+    drawerRef.current?.scrollTo({ top: 0 });
+  }, [symbol]);
 
   const loadPortfolioTrades = useCallback(async () => {
     const port = await fetchPortfolioData();
@@ -366,11 +403,33 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (!canNavigate) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "ArrowLeft" && hasPrev) {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === "ArrowRight" && hasNext) {
+        e.preventDefault();
+        goNext();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, canNavigate, hasPrev, hasNext, goPrev, goNext]);
 
   const toggleWatchlist = async () => {
     try {
@@ -525,7 +584,10 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
     return [Number(lower.toFixed(2)), Number(upper.toFixed(2))];
   }, [data?.series, plottedMarkers, positionInfo, showTrades, trailingStop]);
 
-  const s = data?.summary;
+  const currentData =
+    data && data.symbol?.toUpperCase() === symbol.toUpperCase() ? data : null;
+  const s = currentData?.summary;
+  const isWatching = currentData ? inWatchlist : false;
   const rangeOptions: StockChartRange[] = IS_STATIC_MODE
     ? ["1M", "3M", "6M", "1Y"]
     : ["1M", "3M", "6M", "1Y", "2Y"];
@@ -536,94 +598,134 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
       onClick={onClose}
     >
       <div
+        ref={drawerRef}
         className="flex h-full w-full max-w-2xl flex-col overflow-y-auto border-l border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="sticky top-0 z-10 flex items-start justify-between border-b border-slate-200 bg-white/95 px-6 py-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                {symbol}
-              </h2>
-              {s?.rs_rating !== undefined && s?.rs_rating !== null && (
-                <span
-                  className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${getRsBadgeClass(s.rs_rating)}`}
-                >
-                  RS {s.rs_rating}
+        {/* Sticky Header (+ Prev/Next Company Navigation Bar when opened from a scan/list) */}
+        <div className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+          {canNavigate && symbols && (
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/90 px-4 py-2 dark:border-slate-800 dark:bg-slate-950/60 sm:px-6">
+              <button
+                type="button"
+                onClick={goPrev}
+                disabled={!hasPrev}
+                aria-label={prevSymbol ? `Previous company: ${prevSymbol}` : "No previous company"}
+                title={prevSymbol ? `Previous: ${prevSymbol} (Left Arrow)` : "First company in list"}
+                className="inline-flex min-w-0 max-w-[40%] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-[#1e3a8a] hover:text-[#1e3a8a] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-200 disabled:hover:text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-400 dark:hover:text-blue-300 dark:disabled:hover:border-slate-700 dark:disabled:hover:text-slate-200"
+              >
+                <ChevronLeft className="h-4 w-4 shrink-0" />
+                <span className="truncate">{prevSymbol || "Prev"}</span>
+              </button>
+
+              <div className="flex shrink-0 items-center gap-2 text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+                <span>
+                  {currentIndex + 1} / {symbols.length}
                 </span>
-              )}
-              {s?.rs_3m_rating !== undefined && s?.rs_3m_rating !== null && (
-                <span
-                  className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${getRsBadgeClass(s.rs_3m_rating)}`}
-                  title="3-Month (63-day) Relative Strength Rating"
-                >
-                  3M RS {s.rs_3m_rating}
+                <span className="hidden rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-400 dark:border-slate-700 dark:bg-slate-900 sm:inline">
+                  ← / →
                 </span>
-              )}
-              {positionInfo && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                  <Briefcase className="h-3 w-3" />
-                  {positionInfo.sharesHeld > 0
-                    ? `In Portfolio · ${positionInfo.sharesHeld} sh`
-                    : "Closed Trade"}
-                </span>
-              )}
-              {data?.indices?.map((idx) => (
-                <span
-                  key={idx}
-                  className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                >
-                  {idx}
-                </span>
-              ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={goNext}
+                disabled={!hasNext}
+                aria-label={nextSymbol ? `Next company: ${nextSymbol}` : "No next company"}
+                title={nextSymbol ? `Next: ${nextSymbol} (Right Arrow)` : "Last company in list"}
+                className="inline-flex min-w-0 max-w-[40%] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-[#1e3a8a] hover:text-[#1e3a8a] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-200 disabled:hover:text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-400 dark:hover:text-blue-300 dark:disabled:hover:border-slate-700 dark:disabled:hover:text-slate-200"
+              >
+                <span className="truncate">{nextSymbol || "Next"}</span>
+                <ChevronRight className="h-4 w-4 shrink-0" />
+              </button>
             </div>
-            <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-              {data?.company_name || "Loading..."}
-              {data?.industry ? ` · ${data.industry}` : ""}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={api.getGrowwChartUrl(symbol)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
-              title={`Open ${symbol} live chart on Groww`}
-            >
-              Groww
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-            <a
-              href={api.getScreenerInUrl(symbol)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/50"
-              title={`Open ${symbol} fundamentals on Screener.in`}
-            >
-              Screener.in
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-            <button
-              onClick={toggleWatchlist}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                inWatchlist
-                  ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
-                  : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-              }`}
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${inWatchlist ? "fill-amber-400 text-amber-500" : ""}`}
-              />
-              {inWatchlist ? "Saved" : "Watchlist"}
-            </button>
-            <button
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-              aria-label="Close drawer"
-            >
-              <X className="h-5 w-5" />
-            </button>
+          )}
+
+          <div className="flex items-start justify-between px-6 py-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                  {symbol}
+                </h2>
+                {s?.rs_rating !== undefined && s?.rs_rating !== null && (
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${getRsBadgeClass(s.rs_rating)}`}
+                  >
+                    RS {s.rs_rating}
+                  </span>
+                )}
+                {s?.rs_3m_rating !== undefined && s?.rs_3m_rating !== null && (
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${getRsBadgeClass(s.rs_3m_rating)}`}
+                    title="3-Month (63-day) Relative Strength Rating"
+                  >
+                    3M RS {s.rs_3m_rating}
+                  </span>
+                )}
+                {positionInfo && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                    <Briefcase className="h-3 w-3" />
+                    {positionInfo.sharesHeld > 0
+                      ? `In Portfolio · ${positionInfo.sharesHeld} sh`
+                      : "Closed Trade"}
+                  </span>
+                )}
+                {currentData?.indices?.map((idx) => (
+                  <span
+                    key={idx}
+                    className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    {idx}
+                  </span>
+                ))}
+              </div>
+              <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                {currentData?.company_name || "Loading..."}
+                {currentData?.industry ? ` · ${currentData.industry}` : ""}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={api.getGrowwChartUrl(symbol)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+                title={`Open ${symbol} live chart on Groww`}
+              >
+                Groww
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+              <a
+                href={api.getScreenerInUrl(symbol)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/50"
+                title={`Open ${symbol} fundamentals on Screener.in`}
+              >
+                Screener.in
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+              <button
+                onClick={toggleWatchlist}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                  isWatching
+                    ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+                    : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                }`}
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${isWatching ? "fill-amber-400 text-amber-500" : ""}`}
+                />
+                {isWatching ? "Saved" : "Watchlist"}
+              </button>
+              <button
+                onClick={onClose}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                aria-label="Close drawer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -633,7 +735,7 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
             <div className="flex h-64 items-center justify-center text-sm text-slate-500">
               Loading stock history &amp; indicators...
             </div>
-          ) : error || !data || !s ? (
+          ) : error || !currentData || !s ? (
             <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">
               {error || "Unable to load stock detail."}
             </div>
@@ -662,7 +764,7 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    Latest EOD · {formatFullDate(data.latest_date)}
+                    Latest EOD · {formatFullDate(currentData.latest_date)}
                   </p>
                 </div>
 
@@ -1154,7 +1256,7 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
                 <div className="h-32 w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart
-                      data={data.series}
+                      data={currentData.series}
                       margin={{ top: 8, right: 16, left: 0, bottom: 0 }}
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
@@ -1212,7 +1314,7 @@ export function StockDetailDrawer({ symbol, initialRange, onClose }: Props) {
               </div>
 
               {/* Quarterly Revenue, PAT & EPS Growth (Last 8 Quarters: Absolute + QoQ & YoY %) */}
-              <QuarterlyFundamentalsChart symbol={symbol} initialQuarters={data.quarters} />
+              <QuarterlyFundamentalsChart symbol={symbol} initialQuarters={currentData.quarters} />
 
               {/* Key quantitative metrics grid */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

@@ -85,13 +85,17 @@ export function TodaysAction({ data, universe }: Props) {
                   {items.length === 0 ? (
                     <div className="py-6 text-center text-xs text-slate-400">None today.</div>
                   ) : (
-                    items.slice(0, 6).map((item) => (
+                    items.slice(0, 6).map((item, _idx, visibleItems) => {
+                      const bucketSymbols = visibleItems.map((x) => x.symbol);
+                      return (
                       <div
                         key={item.symbol}
-                        onClick={() => openStock(item.symbol)}
+                        onClick={() => openStock(item.symbol, { symbols: bucketSymbols })}
                         role="button"
                         tabIndex={0}
-                        onKeyDown={(e) => e.key === "Enter" && openStock(item.symbol)}
+                        onKeyDown={(e) =>
+                          e.key === "Enter" && openStock(item.symbol, { symbols: bucketSymbols })
+                        }
                         className="flex w-full cursor-pointer items-center justify-between gap-2 py-2 text-left transition hover:bg-slate-50/80 dark:hover:bg-slate-800/50"
                       >
                         <div className="min-w-0 flex-1">
@@ -147,7 +151,8 @@ export function TodaysAction({ data, universe }: Props) {
                           </a>
                         </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>

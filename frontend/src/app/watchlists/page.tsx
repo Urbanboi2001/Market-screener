@@ -178,7 +178,11 @@ export default function WatchlistsPage() {
                   activeList.items.map((it) => (
                     <tr
                       key={it.symbol}
-                      onClick={() => openStock(it.symbol)}
+                      onClick={() =>
+                        openStock(it.symbol, {
+                          symbols: activeList.items.map((item) => item.symbol),
+                        })
+                      }
                       className="cursor-pointer hover:bg-slate-50/80 dark:hover:bg-slate-800/50"
                     >
                       <td className="px-4 py-2.5">

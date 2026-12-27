@@ -180,7 +180,7 @@ function summarizeFilters(f: ScreenerFilters): string {
 
 function ScreenerContent() {
   const searchParams = useSearchParams();
-  const { openStock } = useStockDrawer();
+  const { openStock, activeSymbol } = useStockDrawer();
 
   const [filters, setFilters] = useState<ScreenerFilters>(() => ({
     ...DEFAULT_FILTERS,
@@ -572,6 +572,16 @@ function ScreenerContent() {
 
     return groups;
   }, [groupByIndustry, data?.items, sortBy, sortDir, groupSortBy, filters.rs3m_min, filters.rs3m_max]);
+
+  const navSymbols = useMemo<string[]>(() => {
+    if (!data?.items?.length) return [];
+    if (groupByIndustry) {
+      return groupedIndustries.flatMap((grp) =>
+        collapsedGroups[grp.industry] ? [] : grp.items.map((st) => st.symbol)
+      );
+    }
+    return data.items.map((st) => st.symbol);
+  }, [data?.items, groupByIndustry, groupedIndustries, collapsedGroups]);
 
   const toggleGroupCollapse = (industry: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [industry]: !prev[industry] }));
@@ -1337,11 +1347,17 @@ function ScreenerContent() {
                         </td>
                       </tr>
                       {!collapsed &&
-                        grp.items.map((st) => (
+                        grp.items.map((st) => {
+                          const isSelected = activeSymbol === st.symbol.toUpperCase();
+                          return (
                           <tr
                             key={st.symbol}
-                            onClick={() => openStock(st.symbol)}
-                            className="cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/60"
+                            onClick={() => openStock(st.symbol, { symbols: navSymbols })}
+                            className={`cursor-pointer transition ${
+                              isSelected
+                                ? "bg-blue-50/90 dark:bg-blue-950/40"
+                                : "hover:bg-slate-50/90 dark:hover:bg-slate-800/60"
+                            }`}
                           >
                             <td className="px-2 py-2.5 text-center">
                               <button
@@ -1531,16 +1547,23 @@ function ScreenerContent() {
                               {formatPct(st.pct_from_52w_high, 1)}
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                     </React.Fragment>
                   );
                 })
               ) : (
-                data.items.map((st) => (
+                data.items.map((st) => {
+                  const isSelected = activeSymbol === st.symbol.toUpperCase();
+                  return (
                   <tr
                     key={st.symbol}
-                    onClick={() => openStock(st.symbol)}
-                    className="cursor-pointer transition hover:bg-slate-50/90 dark:hover:bg-slate-800/60"
+                    onClick={() => openStock(st.symbol, { symbols: navSymbols })}
+                    className={`cursor-pointer transition ${
+                      isSelected
+                        ? "bg-blue-50/90 dark:bg-blue-950/40"
+                        : "hover:bg-slate-50/90 dark:hover:bg-slate-800/60"
+                    }`}
                   >
                     <td className="px-2 py-2.5 text-center">
                       <button
@@ -1721,7 +1744,8 @@ function ScreenerContent() {
                       {formatPct(st.pct_from_52w_high, 1)}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
