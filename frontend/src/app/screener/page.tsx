@@ -146,6 +146,11 @@ interface SavedScreen {
   sortDir: "asc" | "desc";
   groupByIndustry?: boolean;
   groupSortBy?: "avg_rs" | "count";
+  scanMode?: "live" | "backtest";
+  histStartDate?: string;
+  histEndDate?: string;
+  histSortBy?: string;
+  histSortDir?: "asc" | "desc";
   savedAt: string;
 }
 
@@ -158,7 +163,8 @@ interface IndustryGroup {
   items: ScreenerStock[];
 }
 
-function summarizeFilters(f: ScreenerFilters): string {
+function summarizeFilters(rawFilters?: Partial<ScreenerFilters>): string {
+  const f: ScreenerFilters = { ...DEFAULT_FILTERS, ...(rawFilters || {}) };
   const parts: string[] = [f.universe];
   if (f.industry && f.industry !== "ALL") parts.push(f.industry);
   if (f.rs_min || f.rs_max) parts.push(`RS ${f.rs_min || "1"}–${f.rs_max || "99"}`);
@@ -216,10 +222,18 @@ function ScreenerContent() {
   const [saveName, setSaveName] = useState("");
   const [savingScreen, setSavingScreen] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
-  const writeLocalBackup = (next: SavedScreen[]) => {
+  const writeLocalBackup = (next: SavedScreen[], pendingSync?: boolean) => {
     try {
       window.localStorage.setItem(SAVED_SCREENS_KEY, JSON.stringify(next));
+      if (pendingSync !== undefined) {
+        if (pendingSync) {
+          window.localStorage.setItem(`${SAVED_SCREENS_KEY}_pending`, "1");
+        } else {
+          window.localStorage.removeItem(`${SAVED_SCREENS_KEY}_pending`);
+        }
+      }
     } catch {
       // ignore storage errors
     }
@@ -228,50 +242,84 @@ function ScreenerContent() {
   useEffect(() => {
     let active = true;
     let localFallback: SavedScreen[] = [];
+    let hasPendingSync = false;
     try {
       const raw = window.localStorage.getItem(SAVED_SCREENS_KEY);
+      hasPendingSync = window.localStorage.getItem(`${SAVED_SCREENS_KEY}_pending`) === "1";
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) localFallback = parsed;
+        if (Array.isArray(parsed)) {
+          localFallback = parsed.filter(
+            (s): s is SavedScreen =>
+              Boolean(s && typeof s === "object" && typeof s.name === "string" && s.name.trim())
+          );
+        }
       }
     } catch {
       // ignore
     }
 
-    fetch("/api/saved-screens", { cache: "no-store" })
+    if (localFallback.length > 0) {
+      setSavedScreens(localFallback);
+    }
+
+    fetch("/api/saved-screens", { cache: "no-store", credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : null))
       .then(async (res) => {
         if (!active || !res) {
-          if (active && localFallback.length > 0) setSavedScreens(localFallback);
+          if (active && localFallback.length > 0) {
+            setStorageMode("none");
+            setSavedScreens(localFallback);
+          }
           return;
         }
         const mode = (res.storage || "none") as "cloud" | "local" | "none";
         setStorageMode(mode);
-        const remoteList = Array.isArray(res.screens) ? (res.screens as SavedScreen[]) : [];
+        const remoteList = Array.isArray(res.screens)
+          ? (res.screens as SavedScreen[]).filter(
+              (s) => Boolean(s && typeof s === "object" && typeof s.name === "string" && s.name.trim())
+            )
+          : [];
 
         if (mode !== "none") {
-          // One-time auto-migration if user had older browser-only screens
-          if (remoteList.length === 0 && localFallback.length > 0) {
-            try {
-              const mig = await fetch("/api/saved-screens", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ screens: localFallback }),
-              });
-              if (mig.ok) {
-                const migJson = await mig.json();
-                if (active && Array.isArray(migJson.screens)) {
-                  setSavedScreens(migJson.screens);
-                  writeLocalBackup(migJson.screens);
-                  return;
+          // Auto-migrate on first cloud setup OR merge unsynced local screens saved while cloud was down
+          const shouldMergeLocal =
+            (remoteList.length === 0 && localFallback.length > 0) ||
+            (hasPendingSync && localFallback.length > 0);
+          if (shouldMergeLocal) {
+            const remoteNames = new Set(remoteList.map((s) => s.name.trim().toLowerCase()));
+            const unsyncedLocal = localFallback.filter(
+              (s) => !remoteNames.has(s.name.trim().toLowerCase())
+            );
+            if (unsyncedLocal.length > 0) {
+              try {
+                const mig = await fetch("/api/saved-screens", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  credentials: "same-origin",
+                  body: JSON.stringify({ screens: localFallback }),
+                });
+                if (mig.ok) {
+                  const migJson = await mig.json();
+                  if (active && migJson.ok && Array.isArray(migJson.screens)) {
+                    setSavedScreens(migJson.screens);
+                    writeLocalBackup(migJson.screens, false);
+                    return;
+                  }
                 }
+              } catch {
+                // keep merged locally below
               }
-            } catch {
-              // ignore
+              const mergedFallback = [...unsyncedLocal, ...remoteList];
+              if (active) {
+                setSavedScreens(mergedFallback);
+                writeLocalBackup(mergedFallback, true);
+              }
+              return;
             }
           }
           setSavedScreens(remoteList);
-          writeLocalBackup(remoteList);
+          writeLocalBackup(remoteList, false);
         } else {
           setSavedScreens(localFallback);
         }
@@ -293,9 +341,10 @@ function ScreenerContent() {
     const trimmed = saveName.trim();
     if (!trimmed || savingScreen) return;
     setSavingScreen(true);
+    setSaveNotice(null);
 
     const existingIdx = savedScreens.findIndex(
-      (s) => s.name.toLowerCase() === trimmed.toLowerCase()
+      (s) => typeof s.name === "string" && s.name.toLowerCase() === trimmed.toLowerCase()
     );
     const id = existingIdx >= 0 ? savedScreens[existingIdx].id : `scr_${Date.now()}`;
     const entry: SavedScreen = {
@@ -306,40 +355,62 @@ function ScreenerContent() {
       sortDir,
       groupByIndustry,
       groupSortBy,
+      ...(scanMode === "backtest"
+        ? {
+            scanMode: "backtest" as const,
+            histStartDate,
+            histEndDate,
+            histSortBy,
+            histSortDir,
+          }
+        : {}),
       savedAt: new Date().toISOString(),
     };
+
+    // Always persist optimistically to state + localStorage so a screen is never silently lost
+    const optimisticNext =
+      existingIdx >= 0
+        ? savedScreens.map((s, i) => (i === existingIdx ? entry : s))
+        : [entry, ...savedScreens];
+    setSavedScreens(optimisticNext);
+    writeLocalBackup(optimisticNext, true);
+    setActiveSavedId(id);
 
     try {
       const res = await fetch("/api/saved-screens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
         body: JSON.stringify(entry),
       });
       if (res.ok) {
         const json = await res.json();
-        setStorageMode((json.storage || "none") as "cloud" | "local" | "none");
+        const nextMode = (json.storage || "none") as "cloud" | "local" | "none";
+        setStorageMode(nextMode);
         if (Array.isArray(json.screens) && json.ok) {
           setSavedScreens(json.screens);
-          writeLocalBackup(json.screens);
+          writeLocalBackup(json.screens, false);
           setActiveSavedId(json.screen?.id || id);
         } else {
-          const next =
-            existingIdx >= 0
-              ? savedScreens.map((s, i) => (i === existingIdx ? entry : s))
-              : [entry, ...savedScreens];
-          setSavedScreens(next);
-          writeLocalBackup(next);
-          setActiveSavedId(id);
+          setSaveNotice("Saved in this browser (cloud sync is not configured or unavailable).");
         }
+      } else if (res.status === 401) {
+        setStorageMode("none");
+        setSaveNotice("Saved in this browser — sign in again to sync across devices.");
+      } else {
+        setStorageMode("none");
+        let serverErr = "";
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) serverErr = `: ${errJson.error}`;
+        } catch {
+          // ignore
+        }
+        setSaveNotice(`Saved in this browser (cloud sync failed${serverErr}).`);
       }
     } catch {
-      const next =
-        existingIdx >= 0
-          ? savedScreens.map((s, i) => (i === existingIdx ? entry : s))
-          : [entry, ...savedScreens];
-      setSavedScreens(next);
-      writeLocalBackup(next);
-      setActiveSavedId(id);
+      setStorageMode("none");
+      setSaveNotice("Saved in this browser (cloud sync unreachable).");
     } finally {
       setSavingScreen(false);
       setSaveName("");
@@ -350,11 +421,18 @@ function ScreenerContent() {
   };
 
   const applySavedScreen = (screen: SavedScreen) => {
-    setFilters({ ...DEFAULT_FILTERS, ...screen.filters });
+    setFilters({ ...DEFAULT_FILTERS, ...(screen.filters || {}) });
     setSortBy(screen.sortBy || "rs_rating");
     setSortDir(screen.sortDir || "desc");
     setGroupByIndustry(screen.groupByIndustry !== undefined ? screen.groupByIndustry : true);
     setGroupSortBy(screen.groupSortBy || "avg_rs");
+    if (screen.scanMode === "backtest") {
+      setScanMode("backtest");
+      if (screen.histStartDate) setHistStartDate(screen.histStartDate);
+      if (screen.histEndDate) setHistEndDate(screen.histEndDate);
+      if (screen.histSortBy) setHistSortBy(screen.histSortBy);
+      if (screen.histSortDir) setHistSortDir(screen.histSortDir);
+    }
     setCollapsedGroups({});
     setActiveSavedId(screen.id);
     setPage(1);
@@ -367,7 +445,10 @@ function ScreenerContent() {
     writeLocalBackup(next);
     if (activeSavedId === id) setActiveSavedId(null);
     try {
-      await fetch(`/api/saved-screens?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      await fetch(`/api/saved-screens?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
     } catch {
       // ignore
     }
@@ -821,6 +902,20 @@ function ScreenerContent() {
             </button>
           </div>
         </form>
+      )}
+
+      {saveNotice && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <span>{saveNotice}</span>
+          <button
+            type="button"
+            onClick={() => setSaveNotice(null)}
+            className="rounded p-0.5 text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/50"
+            aria-label="Dismiss save notice"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
 
       {/* Strategy Presets & Saved Screens Bars */}
