@@ -14,6 +14,7 @@ import {
   CloudOff,
   Download,
   ExternalLink,
+  History,
   Layers,
   RotateCcw,
   Save,
@@ -30,8 +31,9 @@ import {
   formatPct,
   getRsBadgeClass,
 } from "@/lib/format";
-import type { ScreenerResponse, ScreenerStock } from "@/lib/types";
+import type { HistoricalScanResponse, ScreenerResponse, ScreenerStock } from "@/lib/types";
 import { useStockDrawer } from "@/components/stock/StockDrawerContext";
+import { HistoricalBacktestSection } from "@/components/screener/HistoricalBacktestSection";
 
 interface ScreenerFilters {
   universe: string;
@@ -197,6 +199,15 @@ function ScreenerContent() {
   const [data, setData] = useState<ScreenerResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [showFilters, setShowFilters] = useState(true);
+
+  const [scanMode, setScanMode] = useState<"live" | "backtest">("live");
+  const [histDates, setHistDates] = useState<string[]>([]);
+  const [histStartDate, setHistStartDate] = useState<string>("");
+  const [histEndDate, setHistEndDate] = useState<string>("");
+  const [histSortBy, setHistSortBy] = useState<string>("fwd_return_pct");
+  const [histSortDir, setHistSortDir] = useState<"asc" | "desc">("desc");
+  const [histData, setHistData] = useState<HistoricalScanResponse | null>(null);
+  const [histLoading, setHistLoading] = useState<boolean>(false);
 
   const [savedScreens, setSavedScreens] = useState<SavedScreen[]>([]);
   const [storageMode, setStorageMode] = useState<"cloud" | "local" | "none" | null>(null);
@@ -412,6 +423,63 @@ function ScreenerContent() {
     return () => clearTimeout(t);
   }, [loadScreener]);
 
+  // Load available weekly historical scan dates once when entering Historical Backtest mode
+  useEffect(() => {
+    if (scanMode !== "backtest" || histDates.length > 0) return;
+    let active = true;
+    api
+      .getHistoricalScanDates()
+      .then((dates) => {
+        if (!active || !dates.length) return;
+        setHistDates(dates);
+        const latest = dates[dates.length - 1];
+        const defaultStart = dates[Math.max(0, dates.length - 14)]; // ~3M back
+        setHistStartDate((prev) => prev || defaultStart);
+        setHistEndDate((prev) => prev || latest);
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      active = false;
+    };
+  }, [scanMode, histDates.length]);
+
+  const histQueryParams = useMemo(
+    () => ({
+      ...queryParams,
+      start_date: histStartDate || undefined,
+      end_date: histEndDate || undefined,
+      sort_by: histSortBy,
+      sort_dir: histSortDir,
+    }),
+    [queryParams, histStartDate, histEndDate, histSortBy, histSortDir]
+  );
+
+  useEffect(() => {
+    if (scanMode !== "backtest") return;
+    let active = true;
+    const t = setTimeout(async () => {
+      setHistLoading(true);
+      try {
+        const res = await api.getHistoricalScreener(histQueryParams);
+        if (!active) return;
+        setHistData(res);
+        if (res.available_dates.length > 0 && histDates.length === 0) {
+          setHistDates(res.available_dates);
+        }
+        if (!histStartDate && res.start_date) setHistStartDate(res.start_date);
+        if (!histEndDate && res.end_date) setHistEndDate(res.end_date);
+      } finally {
+        if (active) setHistLoading(false);
+      }
+    }, 150);
+    return () => {
+      active = false;
+      clearTimeout(t);
+    };
+  }, [scanMode, histQueryParams, histDates.length, histStartDate, histEndDate]);
+
   const updateFilter = <K extends keyof ScreenerFilters>(key: K, val: ScreenerFilters[K]) => {
     setFilters((prev) => ({ ...prev, [key]: val }));
     setActiveSavedId(null);
@@ -448,20 +516,44 @@ function ScreenerContent() {
     setPage(1);
   };
 
-  const toggleWatchlist = async (stock: ScreenerStock, e: React.MouseEvent) => {
+  const handleHistSort = (col: string) => {
+    if (histSortBy === col) {
+      setHistSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setHistSortBy(col);
+      setHistSortDir("desc");
+    }
+    setPage(1);
+  };
+
+  const toggleWatchlistBySymbol = async (
+    symbol: string,
+    currentlyInWatchlist: boolean,
+    e: React.MouseEvent
+  ) => {
     e.stopPropagation();
     try {
-      if (stock.in_watchlist) {
-        await api.removeFromWatchlist(1, stock.symbol);
+      if (currentlyInWatchlist) {
+        await api.removeFromWatchlist(1, symbol);
       } else {
-        await api.addToWatchlist(1, stock.symbol);
+        await api.addToWatchlist(1, symbol);
       }
       setData((prev) =>
         prev
           ? {
               ...prev,
               items: prev.items.map((it) =>
-                it.symbol === stock.symbol ? { ...it, in_watchlist: !it.in_watchlist } : it
+                it.symbol === symbol ? { ...it, in_watchlist: !it.in_watchlist } : it
+              ),
+            }
+          : prev
+      );
+      setHistData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((it) =>
+                it.symbol === symbol ? { ...it, in_watchlist: !it.in_watchlist } : it
               ),
             }
           : prev
@@ -469,6 +561,10 @@ function ScreenerContent() {
     } catch {
       // ignore
     }
+  };
+
+  const toggleWatchlist = async (stock: ScreenerStock, e: React.MouseEvent) => {
+    await toggleWatchlistBySymbol(stock.symbol, stock.in_watchlist, e);
   };
 
   const SortHeader = ({ col, label, align = "right" }: { col: string; label: string; align?: "left" | "right" }) => {
@@ -600,6 +696,47 @@ function ScreenerContent() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Live Scan vs Historical Backtest mode switcher */}
+          <div
+            className="inline-flex rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+            role="tablist"
+            aria-label="Screener Mode"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scanMode === "live"}
+              onClick={() => {
+                setScanMode("live");
+                setPage(1);
+              }}
+              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                scanMode === "live"
+                  ? "bg-white text-[#1e3a8a] shadow-sm dark:bg-slate-900 dark:text-blue-300"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              }`}
+            >
+              Live Scan
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scanMode === "backtest"}
+              onClick={() => {
+                setScanMode("backtest");
+                setPage(1);
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                scanMode === "backtest"
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              Historical Backtest
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
@@ -631,7 +768,11 @@ function ScreenerContent() {
 
           <button
             type="button"
-            onClick={() => api.exportScreenerCsv(queryParams)}
+            onClick={() =>
+              scanMode === "backtest"
+                ? api.exportHistoricalScreenerCsv(histQueryParams)
+                : api.exportScreenerCsv(queryParams)
+            }
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e3a8a] px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#1e40af]"
           >
             <Download className="h-3.5 w-3.5" />
@@ -1234,24 +1375,73 @@ function ScreenerContent() {
                   aria-label="Rank industry groups by"
                   className="rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1 text-xs font-medium text-slate-700 outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
-                  <option value="avg_rs">Top Group: Highest Avg RS</option>
+                  <option value="avg_rs">
+                    {scanMode === "backtest"
+                      ? "Top Group: Highest Avg Return"
+                      : "Top Group: Highest Avg RS"}
+                  </option>
                   <option value="count">Top Group: Most Matching Stocks</option>
                 </select>
               )}
 
               <div className="text-xs font-semibold tabular-nums text-slate-500">
-                {loading
-                  ? "Filtering..."
-                  : groupByIndustry
-                  ? `${data?.total ?? 0} stocks · ${groupedIndustries.length} industries`
-                  : `${data?.total ?? 0} matching stocks`}
+                {scanMode === "backtest"
+                  ? histLoading
+                    ? "Backtesting..."
+                    : `${histData?.total ?? 0} historical matches`
+                  : loading
+                    ? "Filtering..."
+                    : groupByIndustry
+                      ? `${data?.total ?? 0} stocks · ${groupedIndustries.length} industries`
+                      : `${data?.total ?? 0} matching stocks`}
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Results Table */}
+      {/* Results Table: Historical Backtest vs Live RS Scan */}
+      {scanMode === "backtest" ? (
+        <HistoricalBacktestSection
+          data={histData}
+          loading={histLoading}
+          availableDates={histDates}
+          startDate={histStartDate}
+          endDate={histEndDate}
+          onStartDateChange={(d) => {
+            setHistStartDate(d);
+            setPage(1);
+          }}
+          onEndDateChange={(d) => {
+            setHistEndDate(d);
+            setPage(1);
+          }}
+          onQuickWindow={(sDate, eDate) => {
+            setHistStartDate(sDate);
+            setHistEndDate(eDate);
+            setPage(1);
+          }}
+          sortBy={histSortBy}
+          sortDir={histSortDir}
+          onSort={handleHistSort}
+          groupByIndustry={groupByIndustry}
+          groupSortBy={groupSortBy}
+          collapsedGroups={collapsedGroups}
+          onToggleGroupCollapse={toggleGroupCollapse}
+          page={page}
+          onPageChange={setPage}
+          onToggleWatchlist={toggleWatchlistBySymbol}
+          hasFundamentalFilters={Boolean(
+            filters.pe_min ||
+              filters.pe_max ||
+              filters.pat_growth_2q_min ||
+              filters.pat_growth_yoy_min
+          )}
+          use3mForGroupAvg={
+            sortBy === "rs_3m_rating" || Boolean(filters.rs3m_min || filters.rs3m_max)
+          }
+        />
+      ) : (
       <div className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
@@ -1784,6 +1974,7 @@ function ScreenerContent() {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

@@ -170,6 +170,7 @@ def get_stock_detail(symbol: str, range_period: str = Query("1Y", alias="range")
                     "dma_50": clean_num(r.dma_50, 2),
                     "dma_200": clean_num(r.dma_200, 2),
                     "rs_rating": clean_int(r.rs_rating),
+                    "rs_3m_rating": clean_int(r.rs_3m_rating),
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
                 }
             )

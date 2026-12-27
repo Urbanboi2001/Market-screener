@@ -1,4 +1,8 @@
 import type {
+  HistoricalScanDataset,
+  HistoricalScanItem,
+  HistoricalScanResponse,
+  HistoricalScanSummary,
   IndustryRow,
   MarketHealthResponse,
   ScreenerResponse,
@@ -255,6 +259,307 @@ function filterAndSortStaticScreener(
   return { filtered, industries: raw.industries, latest_date: raw.latest_date };
 }
 
+function snapDateIndex(dates: string[], target: string | undefined, fallbackIdx: number): number {
+  if (!dates.length) return 0;
+  if (!target) return fallbackIdx;
+  let chosen = 0;
+  for (let i = 0; i < dates.length; i += 1) {
+    if (dates[i] <= target) {
+      chosen = i;
+    } else {
+      break;
+    }
+  }
+  return chosen;
+}
+
+function computeHistoricalScan(
+  raw: StaticScreenerFile,
+  dataset: HistoricalScanDataset,
+  params: ScreenerParams
+): HistoricalScanResponse {
+  const dates = dataset.dates || [];
+  const nDates = dates.length;
+  const universe = String(params.universe || "ALL_NSE").toUpperCase();
+
+  if (nDates < 2) {
+    return {
+      start_date: dates[0] || "",
+      end_date: dates[nDates - 1] || "",
+      available_dates: dates,
+      universe,
+      total: 0,
+      page: 1,
+      limit: 50,
+      industries: raw.industries,
+      summary: {
+        count: 0,
+        winners: 0,
+        losers: 0,
+        win_rate_pct: null,
+        avg_return_pct: null,
+        median_return_pct: null,
+        avg_max_gain_pct: null,
+        avg_max_drawdown_pct: null,
+        benchmark_return_pct: null,
+        alpha_pct: null,
+        best: null,
+        worst: null,
+      },
+      items: [],
+    };
+  }
+
+  const defaultStartIdx = Math.max(0, nDates - 14); // ~3 months back by default
+  const defaultEndIdx = nDates - 1;
+  let startIdx = snapDateIndex(dates, params.start_date ? String(params.start_date) : undefined, defaultStartIdx);
+  let endIdx = snapDateIndex(dates, params.end_date ? String(params.end_date) : undefined, defaultEndIdx);
+
+  if (startIdx >= nDates - 1) startIdx = Math.max(0, nDates - 2);
+  if (endIdx <= startIdx) endIdx = Math.min(nDates - 1, startIdx + 1);
+
+  const search = String(params.search || "").trim().toUpperCase();
+  const industry = String(params.industry || "").trim();
+  const rsMin = numOrNull(params.rs_min);
+  const rsMax = numOrNull(params.rs_max);
+  const rs3mMin = numOrNull(params.rs3m_min);
+  const rs3mMax = numOrNull(params.rs3m_max);
+  const mrsMin = numOrNull(params.mrs_min);
+  const mrsMax = numOrNull(params.mrs_max);
+  const mcapMin = numOrNull(params.mcap_min);
+  const mcapMax = numOrNull(params.mcap_max);
+  const peMin = numOrNull(params.pe_min);
+  const peMax = numOrNull(params.pe_max);
+  const patGrowth2qMin = numOrNull(params.pat_growth_2q_min);
+  const patGrowthYoyMin = numOrNull(params.pat_growth_yoy_min);
+  const dma200Pos = String(params.dma200_pos || "any");
+  const dma200DistMin = numOrNull(params.dma200_dist_min);
+  const dma200DistMax = numOrNull(params.dma200_dist_max);
+  const dma200RisingReq = params.dma200_rising === true || params.dma200_rising === "true";
+  const stage2Only = params.stage2_only === true || params.stage2_only === "true";
+  const turnoverMin = numOrNull(params.turnover_min);
+  const turnoverMax = numOrNull(params.turnover_max);
+  const priceMin = numOrNull(params.price_min);
+  const priceMax = numOrNull(params.price_max);
+  const action = String(params.action || "");
+
+  const wlSet = getLocalWatchlistSymbolSet();
+  const matched: HistoricalScanItem[] = [];
+
+  for (const it of raw.items) {
+    if (it.groww_slug && !growwSlugMap[it.symbol]) {
+      growwSlugMap[it.symbol] = it.groww_slug;
+    }
+
+    if (universe !== "ALL" && universe !== "ALL_NSE" && !it.indices.includes(universe)) continue;
+    if (search) {
+      const hay = `${it.symbol} ${it.company_name} ${it.industry || ""}`.toUpperCase();
+      if (!hay.includes(search)) continue;
+    }
+    if (industry && industry.toUpperCase() !== "ALL" && it.industry !== industry) continue;
+    if (peMin !== null && (it.pe_ratio === null || it.pe_ratio < peMin)) continue;
+    if (peMax !== null && (it.pe_ratio === null || it.pe_ratio > peMax)) continue;
+    if (
+      patGrowth2qMin !== null &&
+      (it.pat_qoq_2q_min === null || it.pat_qoq_2q_min === undefined || it.pat_qoq_2q_min < patGrowth2qMin)
+    ) {
+      continue;
+    }
+    if (patGrowthYoyMin !== null) {
+      const patYoyEff = it.pat_yoy_2q_min ?? it.pat_yoy_q1 ?? null;
+      if (patYoyEff === null || patYoyEff < patGrowthYoyMin) continue;
+    }
+
+    const hist = dataset.stocks[it.symbol];
+    if (!hist) continue;
+    const oStart = startIdx - hist.s;
+    const oEnd = endIdx - hist.s;
+    if (oStart < 0 || oStart >= hist.c.length || oEnd < 0 || oEnd >= hist.c.length) continue;
+
+    const entryPrice = hist.c[oStart];
+    const endPrice = hist.c[oEnd];
+    if (entryPrice === null || entryPrice === undefined || entryPrice <= 0) continue;
+    if (endPrice === null || endPrice === undefined || endPrice <= 0) continue;
+
+    const rs = hist.rs[oStart] ?? null;
+    const r3 = hist.r3[oStart] ?? null;
+    const mrs = hist.m[oStart] ?? null;
+    const dist200 = hist.d[oStart] ?? null;
+    const turn20 = hist.t[oStart] ?? null;
+    const flags = hist.f[oStart] ?? 0;
+
+    const dma200Rising = Boolean(flags & 1);
+    const stage2 = Boolean(flags & 2);
+    const isNewHigh1y = Boolean(flags & 4);
+    const isBreakout = Boolean(flags & 8);
+    const isUp4Vol = Boolean(flags & 16);
+    const isLeaderSlipping = Boolean(flags & 32);
+
+    const histMcap =
+      it.market_cap_cr !== null && it.close !== null && it.close > 0
+        ? Number((it.market_cap_cr * (entryPrice / it.close)).toFixed(1))
+        : null;
+
+    // Filter strictly as of startIdx (no look-ahead bias)
+    if (rsMin !== null && (rs === null || rs < rsMin)) continue;
+    if (rsMax !== null && (rs === null || rs > rsMax)) continue;
+    if (rs3mMin !== null && (r3 === null || r3 < rs3mMin)) continue;
+    if (rs3mMax !== null && (r3 === null || r3 > rs3mMax)) continue;
+    if (mrsMin !== null && (mrs === null || mrs < mrsMin)) continue;
+    if (mrsMax !== null && (mrs === null || mrs > mrsMax)) continue;
+    if (mcapMin !== null && (histMcap === null || histMcap < mcapMin)) continue;
+    if (mcapMax !== null && (histMcap === null || histMcap > mcapMax)) continue;
+    if (dma200Pos === "above" && (dist200 === null || dist200 <= 0)) continue;
+    if (dma200Pos === "below" && (dist200 === null || dist200 >= 0)) continue;
+    if (dma200DistMin !== null && (dist200 === null || dist200 < dma200DistMin)) continue;
+    if (dma200DistMax !== null && (dist200 === null || dist200 > dma200DistMax)) continue;
+    if (dma200RisingReq && !dma200Rising) continue;
+    if (stage2Only && !stage2) continue;
+    if (turnoverMin !== null && (turn20 === null || turn20 < turnoverMin)) continue;
+    if (turnoverMax !== null && (turn20 === null || turn20 > turnoverMax)) continue;
+    if (priceMin !== null && entryPrice < priceMin) continue;
+    if (priceMax !== null && entryPrice > priceMax) continue;
+    if (action === "up_4pct_vol" && !isUp4Vol) continue;
+    if (action === "breakouts" && !isBreakout) continue;
+    if (action === "new_52w_highs" && !isNewHigh1y) continue;
+    if (action === "leaders_slipping" && !isLeaderSlipping) continue;
+
+    // Compute forward performance from oStart -> oEnd
+    const fwdReturnPct = Number((((endPrice - entryPrice) / entryPrice) * 100).toFixed(2));
+    let maxHi = endPrice;
+    let minLo = endPrice;
+    for (let k = oStart + 1; k <= oEnd; k += 1) {
+      const hv = hist.hi[k] ?? hist.c[k];
+      const lv = hist.lo[k] ?? hist.c[k];
+      if (hv !== null && hv !== undefined && hv > maxHi) maxHi = hv;
+      if (lv !== null && lv !== undefined && lv < minLo) minLo = lv;
+    }
+    const maxGainPct = Number((Math.max(0, ((maxHi - entryPrice) / entryPrice) * 100)).toFixed(2));
+    const maxDrawdownPct = Number((Math.min(0, ((minLo - entryPrice) / entryPrice) * 100)).toFixed(2));
+
+    matched.push({
+      symbol: it.symbol,
+      company_name: it.company_name,
+      industry: it.industry,
+      in_watchlist: wlSet.has(it.symbol),
+      entry_price: entryPrice,
+      end_price: endPrice,
+      fwd_return_pct: fwdReturnPct,
+      max_gain_pct: maxGainPct,
+      max_drawdown_pct: maxDrawdownPct,
+      rs_rating: rs,
+      rs_3m_rating: r3,
+      mansfield_rs: mrs,
+      end_rs_3m_rating: hist.r3[oEnd] ?? null,
+      dist_dma_200_pct: dist200,
+      dma_200_rising: dma200Rising,
+      stage2,
+      avg_turnover_20_cr: turn20,
+      market_cap_cr: histMcap,
+      pe_ratio: it.pe_ratio ?? null,
+      is_new_high_1y: isNewHigh1y,
+      is_breakout: isBreakout,
+    });
+  }
+
+  // Compute strategy summary across ALL matched stocks
+  const benchArr = dataset.benchmarks[universe] || dataset.benchmarks["NIFTY500"] || [];
+  const bStart = benchArr[startIdx];
+  const bEnd = benchArr[endIdx];
+  const benchmarkReturnPct =
+    bStart !== null && bStart !== undefined && bStart > 0 && bEnd !== null && bEnd !== undefined
+      ? Number((((bEnd - bStart) / bStart) * 100).toFixed(2))
+      : null;
+
+  const summary: HistoricalScanSummary = (() => {
+    const count = matched.length;
+    if (count === 0) {
+      return {
+        count: 0,
+        winners: 0,
+        losers: 0,
+        win_rate_pct: null,
+        avg_return_pct: null,
+        median_return_pct: null,
+        avg_max_gain_pct: null,
+        avg_max_drawdown_pct: null,
+        benchmark_return_pct: benchmarkReturnPct,
+        alpha_pct: null,
+        best: null,
+        worst: null,
+      };
+    }
+    const rets = matched.map((m) => m.fwd_return_pct).sort((a, b) => a - b);
+    const winners = matched.filter((m) => m.fwd_return_pct > 0).length;
+    const losers = count - winners;
+    const avgRet = rets.reduce((s, v) => s + v, 0) / count;
+    const mid = Math.floor(count / 2);
+    const medianRet = count % 2 === 1 ? rets[mid] : (rets[mid - 1] + rets[mid]) / 2;
+    const maxGains = matched.map((m) => m.max_gain_pct).filter((v): v is number => v !== null);
+    const maxDds = matched.map((m) => m.max_drawdown_pct).filter((v): v is number => v !== null);
+    const avgMaxGain = maxGains.length ? maxGains.reduce((s, v) => s + v, 0) / maxGains.length : null;
+    const avgMaxDd = maxDds.length ? maxDds.reduce((s, v) => s + v, 0) / maxDds.length : null;
+
+    let best = matched[0];
+    let worst = matched[0];
+    for (const m of matched) {
+      if (m.fwd_return_pct > best.fwd_return_pct) best = m;
+      if (m.fwd_return_pct < worst.fwd_return_pct) worst = m;
+    }
+
+    return {
+      count,
+      winners,
+      losers,
+      win_rate_pct: Number(((winners / count) * 100).toFixed(1)),
+      avg_return_pct: Number(avgRet.toFixed(2)),
+      median_return_pct: Number(medianRet.toFixed(2)),
+      avg_max_gain_pct: avgMaxGain !== null ? Number(avgMaxGain.toFixed(2)) : null,
+      avg_max_drawdown_pct: avgMaxDd !== null ? Number(avgMaxDd.toFixed(2)) : null,
+      benchmark_return_pct: benchmarkReturnPct,
+      alpha_pct:
+        benchmarkReturnPct !== null ? Number((avgRet - benchmarkReturnPct).toFixed(2)) : null,
+      best: { symbol: best.symbol, fwd_return_pct: best.fwd_return_pct },
+      worst: { symbol: worst.symbol, fwd_return_pct: worst.fwd_return_pct },
+    };
+  })();
+
+  const sortBy = String(params.sort_by || "fwd_return_pct") as keyof HistoricalScanItem;
+  const sortDir = String(params.sort_dir || "desc").toLowerCase() === "asc" ? 1 : -1;
+
+  matched.sort((a, b) => {
+    const va = a[sortBy];
+    const vb = b[sortBy];
+    if (va !== vb) {
+      if (va === null || va === undefined) return 1;
+      if (vb === null || vb === undefined) return -1;
+      if (typeof va === "string" && typeof vb === "string") {
+        return va.localeCompare(vb) * sortDir;
+      }
+      const diff = (Number(va) - Number(vb)) * sortDir;
+      if (diff !== 0) return diff;
+    }
+    return b.fwd_return_pct - a.fwd_return_pct;
+  });
+
+  const page = Number(params.page || 1);
+  const limit = Number(params.limit || 50);
+  const start = (page - 1) * limit;
+
+  return {
+    start_date: dates[startIdx],
+    end_date: dates[endIdx],
+    available_dates: dates,
+    universe,
+    total: matched.length,
+    page,
+    limit,
+    industries: raw.industries,
+    summary,
+    items: matched.slice(start, start + limit),
+  };
+}
+
 const RANGE_SLICE_DAYS: Record<string, number> = {
   "1M": 24,
   "3M": 65,
@@ -404,6 +709,80 @@ export const api = {
     const a = document.createElement("a");
     a.href = url;
     a.download = `nse_screener_${String(params.universe || "nifty500").toLowerCase()}_${latest_date || "eod"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  getHistoricalScanDates: async (): Promise<string[]> => {
+    const dataset = await fetchStaticJson<HistoricalScanDataset>("/data/history-scan.json");
+    return dataset.dates || [];
+  },
+
+  getHistoricalScreener: async (params: ScreenerParams): Promise<HistoricalScanResponse> => {
+    const [raw, dataset] = await Promise.all([
+      fetchStaticJson<StaticScreenerFile>("/data/screener.json"),
+      fetchStaticJson<HistoricalScanDataset>("/data/history-scan.json"),
+    ]);
+    return computeHistoricalScan(raw, dataset, params);
+  },
+
+  exportHistoricalScreenerCsv: async (params: ScreenerParams) => {
+    const [raw, dataset] = await Promise.all([
+      fetchStaticJson<StaticScreenerFile>("/data/screener.json"),
+      fetchStaticJson<HistoricalScanDataset>("/data/history-scan.json"),
+    ]);
+    const res = computeHistoricalScan(raw, dataset, { ...params, page: 1, limit: 5000 });
+    const headers = [
+      "Symbol",
+      "Company",
+      "Industry",
+      "Scan Date",
+      "End Date",
+      "Entry Price (INR)",
+      "End Price (INR)",
+      "Forward Return %",
+      "Max Gain %",
+      "Max Drawdown %",
+      "Scan IBD RS",
+      "Scan 3M RS",
+      "End 3M RS",
+      "Scan Mansfield RS",
+      "Scan vs 200 DMA %",
+      "Scan 20D Avg Turnover (Cr)",
+      "Scan Market Cap (Cr)",
+      "Stage-2 on Scan Date",
+    ];
+    const esc = (v: unknown) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+    const rows = [
+      headers.join(","),
+      ...res.items.map((r) =>
+        [
+          esc(r.symbol),
+          esc(r.company_name),
+          esc(r.industry ?? ""),
+          res.start_date,
+          res.end_date,
+          r.entry_price,
+          r.end_price,
+          r.fwd_return_pct,
+          r.max_gain_pct ?? "",
+          r.max_drawdown_pct ?? "",
+          r.rs_rating ?? "",
+          r.rs_3m_rating ?? "",
+          r.end_rs_3m_rating ?? "",
+          r.mansfield_rs ?? "",
+          r.dist_dma_200_pct ?? "",
+          r.avg_turnover_20_cr ?? "",
+          r.market_cap_cr ?? "",
+          r.stage2 ? "Yes" : "No",
+        ].join(",")
+      ),
+    ];
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `nse_rs_backtest_${String(params.universe || "all_nse").toLowerCase()}_${res.start_date}_to_${res.end_date}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   },

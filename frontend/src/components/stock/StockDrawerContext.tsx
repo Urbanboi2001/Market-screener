@@ -5,9 +5,15 @@ import { StockDetailDrawer } from "@/components/stock/StockDetailDrawer";
 
 export type StockChartRange = "1M" | "3M" | "6M" | "1Y" | "2Y";
 
+export interface StockScanWindow {
+  startDate: string;
+  endDate: string;
+}
+
 export interface OpenStockOptions {
   range?: StockChartRange;
   symbols?: string[];
+  scanWindow?: StockScanWindow | null;
 }
 
 interface StockDrawerContextValue {
@@ -44,12 +50,14 @@ export function StockDrawerProvider({ children }: { children: React.ReactNode })
   const [activeSymbol, setActiveSymbol] = useState<string | null>(null);
   const [initialRange, setInitialRange] = useState<StockChartRange | undefined>(undefined);
   const [symbolList, setSymbolList] = useState<string[]>([]);
+  const [scanWindow, setScanWindow] = useState<StockScanWindow | null>(null);
 
   const openStock = useCallback((symbol: string, options?: OpenStockOptions) => {
     const normalized = symbol.trim().toUpperCase();
     const list = normalizeSymbolList(options?.symbols);
     setInitialRange(options?.range);
     setSymbolList(list.includes(normalized) ? list : []);
+    setScanWindow(options?.scanWindow ?? null);
     setActiveSymbol(normalized);
   }, []);
 
@@ -61,6 +69,7 @@ export function StockDrawerProvider({ children }: { children: React.ReactNode })
     setActiveSymbol(null);
     setInitialRange(undefined);
     setSymbolList([]);
+    setScanWindow(null);
   }, []);
 
   return (
@@ -71,6 +80,7 @@ export function StockDrawerProvider({ children }: { children: React.ReactNode })
           symbol={activeSymbol}
           initialRange={initialRange}
           symbols={symbolList}
+          scanWindow={scanWindow}
           onSelectSymbol={selectSymbol}
           onClose={closeStock}
         />

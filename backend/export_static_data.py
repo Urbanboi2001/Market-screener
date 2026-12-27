@@ -277,12 +277,16 @@ def export_all_static_data() -> None:
                     p.volume,
                     m.dma_50,
                     m.dma_200,
+                    m.rs_rating,
+                    m.rs_3m_rating,
                     m.mansfield_rs,
                     ROW_NUMBER() OVER (PARTITION BY p.symbol ORDER BY p.trade_date DESC) AS rn
                 FROM daily_prices p
                 LEFT JOIN daily_metrics m ON p.symbol = m.symbol AND p.trade_date = m.trade_date
             )
-            SELECT symbol, trade_date, open, high, low, close, volume, dma_50, dma_200, mansfield_rs
+            SELECT
+                symbol, trade_date, open, high, low, close, volume,
+                dma_50, dma_200, rs_rating, rs_3m_rating, mansfield_rs
             FROM ranked
             WHERE rn <= 260
             ORDER BY symbol ASC, trade_date ASC
@@ -308,6 +312,8 @@ def export_all_static_data() -> None:
                     "v": clean_int(r.volume),
                     "dma_50": clean_num(r.dma_50, 2),
                     "dma_200": clean_num(r.dma_200, 2),
+                    "rs_rating": clean_int(r.rs_rating),
+                    "rs_3m_rating": clean_int(r.rs_3m_rating),
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
                 }
                 for r in grp.itertuples(index=False)
@@ -332,6 +338,10 @@ def export_all_static_data() -> None:
             _write_json(STOCKS_DIR / f"{sym}.json", payload)
             exported_count += 1
 
+        # 5b. Historical RS Scan / Backtest dataset (weekly snapshots across available DuckDB history)
+        logger.info("Exporting weekly historical RS scan dataset (history-scan.json)...")
+        _export_history_scan_from_db(con, latest_date)
+
         # 6. Meta summary
         _write_json(
             OUT_DIR / "meta.json",
@@ -350,6 +360,236 @@ def export_all_static_data() -> None:
         )
     finally:
         con.close()
+
+
+def _export_history_scan_from_db(con, latest_date) -> None:
+    """
+    Exports `frontend/public/data/history-scan.json` with weekly trading-date
+    snapshots (last trading day of each ISO week + latest_date) so users can
+    run historical RS scans between any two dates and verify forward returns,
+    max gain, max drawdown, and benchmark alpha without look-ahead bias.
+    """
+    date_rows = con.execute(
+        """
+        SELECT trade_date, COUNT(*) AS cnt
+        FROM daily_metrics
+        WHERE rs_3m_rating IS NOT NULL
+        GROUP BY trade_date
+        HAVING COUNT(*) >= 300
+        ORDER BY trade_date ASC
+        """
+    ).fetchall()
+
+    if not date_rows:
+        logger.warning("No complete historical dates with rs_3m_rating found; skipping history-scan.json")
+        return
+
+    # Pick last trading day of each ISO (year, week), always including latest_date
+    week_last: Dict[tuple, object] = {}
+    for d, _cnt in date_rows:
+        iso = d.isocalendar()
+        week_last[(iso[0], iso[1])] = d
+    snap_dates = sorted(set(week_last.values()))
+    if latest_date not in snap_dates and any(d == latest_date for d, _ in date_rows):
+        snap_dates.append(latest_date)
+        snap_dates.sort()
+
+    snap_strs = [str(d)[:10] for d in snap_dates]
+    snap_idx_map = {ds: i for i, ds in enumerate(snap_strs)}
+    n_snaps = len(snap_strs)
+
+    # Benchmark closes aligned to snap_dates for each universe
+    benchmarks: Dict[str, List[object]] = {}
+    for uni in UNIVERSES.keys():
+        bench_rows = con.execute(
+            """
+            SELECT trade_date, close
+            FROM benchmark_prices
+            WHERE index_code = ?
+            ORDER BY trade_date ASC
+            """,
+            [uni],
+        ).fetchall()
+        if not bench_rows:
+            bench_rows = con.execute(
+                """
+                SELECT trade_date, close
+                FROM benchmark_prices
+                WHERE index_code = 'NIFTY500'
+                ORDER BY trade_date ASC
+                """
+            ).fetchall()
+        b_list = [(str(d)[:10], clean_num(c, 2)) for d, c in bench_rows if c is not None]
+        aligned: List[object] = []
+        bi = 0
+        last_val = None
+        for ds in snap_strs:
+            while bi < len(b_list) and b_list[bi][0] <= ds:
+                last_val = b_list[bi][1]
+                bi += 1
+            aligned.append(last_val)
+        benchmarks[uni] = aligned
+
+    # Fetch daily prices between first and last snap date to compute intra-week high/low
+    first_d = snap_dates[0]
+    last_d = snap_dates[-1]
+    hl_rows = con.execute(
+        """
+        SELECT symbol, trade_date, high, low, close
+        FROM daily_prices
+        WHERE trade_date >= ? AND trade_date <= ?
+        ORDER BY symbol ASC, trade_date ASC
+        """,
+        [first_d, last_d],
+    ).fetchall()
+
+    # Map each trading date to its next-or-equal snapshot bucket index
+    # (period hi/lo for snapshot i covers dates strictly after snap_dates[i-1] up to snap_dates[i])
+    import bisect
+
+    period_hi: Dict[str, Dict[int, float]] = {}
+    period_lo: Dict[str, Dict[int, float]] = {}
+    for sym, td, hi, lo, cl in hl_rows:
+        ds = str(td)[:10]
+        idx = bisect.bisect_left(snap_strs, ds)
+        if idx >= n_snaps:
+            continue
+        hv = hi if (hi is not None and hi > 0) else cl
+        lv = lo if (lo is not None and lo > 0) else cl
+        if hv is not None:
+            d_hi = period_hi.setdefault(sym, {})
+            prev = d_hi.get(idx)
+            if prev is None or hv > prev:
+                d_hi[idx] = float(hv)
+        if lv is not None:
+            d_lo = period_lo.setdefault(sym, {})
+            prev = d_lo.get(idx)
+            if prev is None or lv < prev:
+                d_lo[idx] = float(lv)
+
+    # Fetch metrics strictly on the selected weekly snapshot dates
+    placeholders = ",".join(["?"] * len(snap_dates))
+    m_df = con.execute(
+        f"""
+        SELECT
+            symbol,
+            trade_date,
+            close,
+            rs_rating,
+            rs_3m_rating,
+            mansfield_rs,
+            dist_dma_200_pct,
+            avg_turnover_20_cr,
+            dma_50,
+            dma_150,
+            dma_200,
+            dma_200_rising,
+            is_new_high_1y,
+            is_breakout,
+            is_up_4pct_vol,
+            is_leader_slipping
+        FROM daily_metrics
+        WHERE trade_date IN ({placeholders})
+        ORDER BY symbol ASC, trade_date ASC
+        """,
+        snap_dates,
+    ).fetchdf()
+
+    stocks_map: Dict[str, object] = {}
+    for sym, grp in m_df.groupby("symbol", sort=False):
+        sym_str = str(sym)
+        by_idx = {}
+        for r in grp.itertuples(index=False):
+            ds = str(r.trade_date)[:10]
+            idx = snap_idx_map.get(ds)
+            if idx is not None:
+                by_idx[idx] = r
+        if not by_idx:
+            continue
+        start_i = min(by_idx.keys())
+        end_i = max(by_idx.keys())
+        c_arr, hi_arr, lo_arr, rs_arr, r3_arr, m_arr, d_arr, t_arr, f_arr = (
+            [], [], [], [], [], [], [], [], []
+        )
+        sym_hi = period_hi.get(sym_str, {})
+        sym_lo = period_lo.get(sym_str, {})
+        for idx in range(start_i, end_i + 1):
+            r = by_idx.get(idx)
+            if r is None:
+                c_arr.append(None)
+                hi_arr.append(None)
+                lo_arr.append(None)
+                rs_arr.append(None)
+                r3_arr.append(None)
+                m_arr.append(None)
+                d_arr.append(None)
+                t_arr.append(None)
+                f_arr.append(0)
+                continue
+            cl = clean_num(r.close, 2)
+            c_arr.append(cl)
+            hi_arr.append(clean_num(sym_hi.get(idx, cl), 2))
+            lo_arr.append(clean_num(sym_lo.get(idx, cl), 2))
+            rs_arr.append(clean_int(r.rs_rating))
+            r3_arr.append(clean_int(r.rs_3m_rating))
+            m_arr.append(clean_num(r.mansfield_rs, 1))
+            d_arr.append(clean_num(r.dist_dma_200_pct, 1))
+            t_arr.append(clean_num(r.avg_turnover_20_cr, 1))
+
+            d200_rising = bool(r.dma_200_rising) if r.dma_200_rising is not None else False
+            stage2 = (
+                r.close is not None
+                and r.dma_50 is not None
+                and r.dma_150 is not None
+                and r.dma_200 is not None
+                and r.close > r.dma_50
+                and r.dma_50 > r.dma_150
+                and r.dma_150 > r.dma_200
+                and d200_rising
+            )
+            flags = 0
+            if d200_rising:
+                flags |= 1
+            if stage2:
+                flags |= 2
+            if bool(r.is_new_high_1y):
+                flags |= 4
+            if bool(r.is_breakout):
+                flags |= 8
+            if bool(r.is_up_4pct_vol):
+                flags |= 16
+            if bool(r.is_leader_slipping):
+                flags |= 32
+            f_arr.append(flags)
+
+        stocks_map[sym_str] = {
+            "s": start_i,
+            "c": c_arr,
+            "hi": hi_arr,
+            "lo": lo_arr,
+            "rs": rs_arr,
+            "r3": r3_arr,
+            "m": m_arr,
+            "d": d_arr,
+            "t": t_arr,
+            "f": f_arr,
+        }
+
+    _write_json(
+        OUT_DIR / "history-scan.json",
+        {
+            "dates": snap_strs,
+            "benchmarks": benchmarks,
+            "stocks": stocks_map,
+        },
+    )
+    logger.info(
+        "Exported history-scan.json: %d weekly snapshots (%s -> %s), %d symbols",
+        len(snap_strs),
+        snap_strs[0],
+        snap_strs[-1],
+        len(stocks_map),
+    )
 
 
 if __name__ == "__main__":

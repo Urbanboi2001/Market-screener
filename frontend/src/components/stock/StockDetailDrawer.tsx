@@ -48,12 +48,13 @@ import {
   type PortfolioTransaction,
 } from "@/lib/portfolio";
 import type { StockDetailResponse } from "@/lib/types";
-import type { StockChartRange } from "@/components/stock/StockDrawerContext";
+import type { StockChartRange, StockScanWindow } from "@/components/stock/StockDrawerContext";
 
 interface Props {
   symbol: string;
   initialRange?: StockChartRange;
   symbols?: string[];
+  scanWindow?: StockScanWindow | null;
   onSelectSymbol?: (symbol: string) => void;
   onClose: () => void;
 }
@@ -300,6 +301,7 @@ export function StockDetailDrawer({
   symbol,
   initialRange,
   symbols,
+  scanWindow,
   onSelectSymbol,
   onClose,
 }: Props) {
@@ -588,6 +590,54 @@ export function StockDetailDrawer({
     data && data.symbol?.toUpperCase() === symbol.toUpperCase() ? data : null;
   const s = currentData?.summary;
   const isWatching = currentData ? inWatchlist : false;
+
+  const scanWindowInfo = useMemo(() => {
+    if (!scanWindow || !currentData?.series?.length) return null;
+    const series = currentData.series;
+    let startBar: (typeof series)[number] | null = null;
+    let endBar: (typeof series)[number] | null = null;
+    for (const b of series) {
+      if (b.date <= scanWindow.startDate && b.close !== null) {
+        startBar = b;
+      }
+      if (b.date <= scanWindow.endDate && b.close !== null) {
+        endBar = b;
+      }
+    }
+    if (!startBar || !endBar || !startBar.close || !endBar.close) return null;
+    const retPct = ((endBar.close - startBar.close) / startBar.close) * 100;
+    return {
+      startDate: startBar.date,
+      endDate: endBar.date,
+      entryPrice: startBar.close,
+      endPrice: endBar.close,
+      retPct,
+      entryRs3m: startBar.rs_3m_rating ?? null,
+      endRs3m: endBar.rs_3m_rating ?? null,
+    };
+  }, [scanWindow, currentData?.series]);
+
+  const rs3mStats = useMemo(() => {
+    const series = currentData?.series || [];
+    let first: number | null = null;
+    let last: number | null = null;
+    let validCount = 0;
+    for (const b of series) {
+      const v = b.rs_3m_rating;
+      if (typeof v === "number" && Number.isFinite(v)) {
+        if (first === null) first = v;
+        last = v;
+        validCount += 1;
+      }
+    }
+    return {
+      first,
+      last,
+      delta: first !== null && last !== null ? last - first : null,
+      validCount,
+    };
+  }, [currentData?.series]);
+
   const rangeOptions: StockChartRange[] = IS_STATIC_MODE
     ? ["1M", "3M", "6M", "1Y"]
     : ["1M", "3M", "6M", "1Y", "2Y"];
@@ -785,6 +835,35 @@ export function StockDetailDrawer({
                   ))}
                 </div>
               </div>
+
+              {/* Historical RS Scan Backtest Window banner (when opened from Historical Backtest mode) */}
+              {scanWindowInfo && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs dark:border-indigo-900 dark:bg-indigo-950/40">
+                  <div className="flex flex-wrap items-center gap-2 text-indigo-900 dark:text-indigo-200">
+                    <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                      Backtest
+                    </span>
+                    <span className="tabular-nums">
+                      Scan <strong>{formatFullDate(scanWindowInfo.startDate)}</strong> ({formatInr(scanWindowInfo.entryPrice)}
+                      {scanWindowInfo.entryRs3m !== null ? ` · 3M RS ${scanWindowInfo.entryRs3m}` : ""})
+                    </span>
+                    <span className="text-indigo-400">→</span>
+                    <span className="tabular-nums">
+                      End <strong>{formatFullDate(scanWindowInfo.endDate)}</strong> ({formatInr(scanWindowInfo.endPrice)})
+                    </span>
+                  </div>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${
+                      scanWindowInfo.retPct >= 0
+                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                        : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
+                    }`}
+                  >
+                    {scanWindowInfo.retPct >= 0 ? "+" : ""}
+                    {scanWindowInfo.retPct.toFixed(1)}%
+                  </span>
+                </div>
+              )}
 
               {/* Price + 50/200 DMA + Portfolio Entry/Exit Markers chart */}
               <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
@@ -1237,80 +1316,160 @@ export function StockDetailDrawer({
                 </div>
               )}
 
-              {/* Mansfield RS Sub-chart (with synced IN / OUT vertical markers) */}
+              {/* 3M Relative Strength Rating (63D) Sub-chart (with synced IN / OUT & Backtest markers) */}
               <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">
-                    Mansfield Relative Strength vs Nifty 500
-                  </span>
-                  <span
-                    className={`font-semibold tabular-nums ${
-                      (s.mansfield_rs ?? 0) >= 0 ? "text-emerald-600" : "text-rose-600"
-                    }`}
-                  >
-                    {s.mansfield_rs !== null
-                      ? `${s.mansfield_rs > 0 ? "+" : ""}${s.mansfield_rs.toFixed(2)}`
-                      : "—"}
-                  </span>
-                </div>
-                <div className="h-32 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart
-                      data={currentData.series}
-                      margin={{ top: 8, right: 16, left: 0, bottom: 0 }}
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      3M Relative Strength Rating (63D)
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      1–99 NSE percentile · 80+ leader zone
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 tabular-nums">
+                    {rs3mStats.delta !== null && rs3mStats.first !== null && rs3mStats.last !== null && (
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          rs3mStats.delta >= 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-rose-600 dark:text-rose-400"
+                        }`}
+                        title="Change in 3M RS Rating over visible chart window"
+                      >
+                        {rs3mStats.first} → {rs3mStats.last} ({rs3mStats.delta >= 0 ? "+" : ""}
+                        {rs3mStats.delta})
+                      </span>
+                    )}
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${getRsBadgeClass(
+                        s.rs_3m_rating ?? rs3mStats.last ?? null
+                      )}`}
                     >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                      <XAxis
-                        dataKey="date"
-                        tickFormatter={formatShortDate}
-                        tick={{ fontSize: 10, fill: "#64748b" }}
-                        minTickGap={35}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 10, fill: "#64748b" }}
-                        width={40}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          borderRadius: 8,
-                          border: "1px solid #e2e8f0",
-                          fontSize: 12,
-                        }}
-                        labelFormatter={(l) => formatFullDate(String(l))}
-                      />
-                      <ReferenceLine y={0} stroke="#94a3b8" strokeDasharray="3 3" />
-                      {showTrades &&
-                        plottedMarkers.map((m) => (
+                      3M RS {s.rs_3m_rating ?? rs3mStats.last ?? "—"}
+                    </span>
+                  </div>
+                </div>
+                {rs3mStats.validCount === 0 ? (
+                  <div className="flex h-32 items-center justify-center text-xs text-slate-400">
+                    Not enough 63-day trading history yet to plot 3M RS Rating.
+                  </div>
+                ) : (
+                  <div className="h-36 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart
+                        data={currentData.series}
+                        margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+                      >
+                        <defs>
+                          <linearGradient id="rs3mFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#1e3a8a" stopOpacity={0.22} />
+                            <stop offset="95%" stopColor="#1e3a8a" stopOpacity={0.02} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                        <XAxis
+                          dataKey="date"
+                          tickFormatter={formatShortDate}
+                          tick={{ fontSize: 10, fill: "#64748b" }}
+                          minTickGap={35}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          domain={[0, 100]}
+                          ticks={[0, 25, 50, 80, 100]}
+                          tick={{ fontSize: 10, fill: "#64748b" }}
+                          width={34}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            borderRadius: 8,
+                            border: "1px solid #e2e8f0",
+                            fontSize: 12,
+                          }}
+                          labelFormatter={(l) => formatFullDate(String(l))}
+                          formatter={(val: unknown) =>
+                            val !== null && val !== undefined ? [`${val} / 99`, "3M RS Rating"] : ["—", "3M RS Rating"]
+                          }
+                        />
+                        <ReferenceLine
+                          y={80}
+                          stroke="#10b981"
+                          strokeDasharray="4 3"
+                          strokeOpacity={0.75}
+                          label={{
+                            value: "80",
+                            position: "insideTopRight",
+                            fill: "#059669",
+                            fontSize: 9,
+                            fontWeight: 700,
+                          }}
+                        />
+                        <ReferenceLine y={50} stroke="#94a3b8" strokeDasharray="3 3" strokeOpacity={0.6} />
+                        {scanWindowInfo && (
                           <ReferenceLine
-                            key={`rs-vline-${m.tx.id}`}
-                            x={m.chartDate}
-                            stroke={m.tx.action === "Buy" ? "#10b981" : "#f43f5e"}
+                            x={scanWindowInfo.startDate}
+                            stroke="#4f46e5"
+                            strokeWidth={1.5}
                             strokeDasharray="3 3"
-                            strokeOpacity={0.65}
                             label={{
-                              value: m.tx.action === "Buy" ? "IN" : "OUT",
-                              position: "insideTopRight",
-                              fill: m.tx.action === "Buy" ? "#059669" : "#e11d48",
+                              value: "SCAN",
+                              position: "insideBottomRight",
+                              fill: "#4338ca",
                               fontSize: 9,
                               fontWeight: 700,
                             }}
                           />
-                        ))}
-                      <Line
-                        type="monotone"
-                        dataKey="mansfield_rs"
-                        name="Mansfield RS"
-                        stroke="#0f766e"
-                        strokeWidth={1.8}
-                        dot={false}
-                      />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                </div>
+                        )}
+                        {scanWindowInfo && scanWindowInfo.endDate !== scanWindowInfo.startDate && (
+                          <ReferenceLine
+                            x={scanWindowInfo.endDate}
+                            stroke="#7c3aed"
+                            strokeWidth={1.5}
+                            strokeDasharray="3 3"
+                            label={{
+                              value: "END",
+                              position: "insideBottomLeft",
+                              fill: "#6d28d9",
+                              fontSize: 9,
+                              fontWeight: 700,
+                            }}
+                          />
+                        )}
+                        {showTrades &&
+                          plottedMarkers.map((m) => (
+                            <ReferenceLine
+                              key={`rs-vline-${m.tx.id}`}
+                              x={m.chartDate}
+                              stroke={m.tx.action === "Buy" ? "#10b981" : "#f43f5e"}
+                              strokeDasharray="3 3"
+                              strokeOpacity={0.65}
+                              label={{
+                                value: m.tx.action === "Buy" ? "IN" : "OUT",
+                                position: "insideTopRight",
+                                fill: m.tx.action === "Buy" ? "#059669" : "#e11d48",
+                                fontSize: 9,
+                                fontWeight: 700,
+                              }}
+                            />
+                          ))}
+                        <Area
+                          type="monotone"
+                          dataKey="rs_3m_rating"
+                          name="3M RS Rating"
+                          stroke="#1e3a8a"
+                          strokeWidth={2}
+                          fill="url(#rs3mFill)"
+                          dot={false}
+                          connectNulls={false}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
               </div>
 
               {/* Quarterly Revenue, PAT & EPS Growth (Last 8 Quarters: Absolute + QoQ & YoY %) */}

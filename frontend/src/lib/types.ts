@@ -215,9 +215,81 @@ export interface StockDetailResponse {
     dma_50: number | null;
     dma_200: number | null;
     rs_rating: number | null;
+    rs_3m_rating?: number | null;
     mansfield_rs: number | null;
   }>;
   quarters?: QuarterlyMetric[];
+}
+
+export interface HistoricalScanStockSeries {
+  s: number;
+  c: Array<number | null>;
+  hi: Array<number | null>;
+  lo: Array<number | null>;
+  rs: Array<number | null>;
+  r3: Array<number | null>;
+  m: Array<number | null>;
+  d: Array<number | null>;
+  t: Array<number | null>;
+  f: number[];
+}
+
+export interface HistoricalScanDataset {
+  dates: string[];
+  benchmarks: Record<string, Array<number | null>>;
+  stocks: Record<string, HistoricalScanStockSeries>;
+}
+
+export interface HistoricalScanItem {
+  symbol: string;
+  company_name: string;
+  industry: string | null;
+  in_watchlist: boolean;
+  entry_price: number;
+  end_price: number;
+  fwd_return_pct: number;
+  max_gain_pct: number | null;
+  max_drawdown_pct: number | null;
+  rs_rating: number | null;
+  rs_3m_rating: number | null;
+  mansfield_rs: number | null;
+  end_rs_3m_rating: number | null;
+  dist_dma_200_pct: number | null;
+  dma_200_rising: boolean;
+  stage2: boolean;
+  avg_turnover_20_cr: number | null;
+  market_cap_cr: number | null;
+  pe_ratio: number | null;
+  is_new_high_1y: boolean;
+  is_breakout: boolean;
+}
+
+export interface HistoricalScanSummary {
+  count: number;
+  winners: number;
+  losers: number;
+  win_rate_pct: number | null;
+  avg_return_pct: number | null;
+  median_return_pct: number | null;
+  avg_max_gain_pct: number | null;
+  avg_max_drawdown_pct: number | null;
+  benchmark_return_pct: number | null;
+  alpha_pct: number | null;
+  best: { symbol: string; fwd_return_pct: number } | null;
+  worst: { symbol: string; fwd_return_pct: number } | null;
+}
+
+export interface HistoricalScanResponse {
+  start_date: string;
+  end_date: string;
+  available_dates: string[];
+  universe: string;
+  total: number;
+  page: number;
+  limit: number;
+  industries: string[];
+  summary: HistoricalScanSummary;
+  items: HistoricalScanItem[];
 }
 
 export interface IndustryRow {
