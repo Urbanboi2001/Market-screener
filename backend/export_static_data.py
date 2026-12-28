@@ -111,6 +111,7 @@ def export_all_static_data() -> None:
                 m.pct_change_1d,
                 m.rs_rating,
                 m.rs_3m_rating,
+                m.rs_3m_crossed_75_10d,
                 m.mansfield_rs,
                 m.market_cap_cr,
                 s.pe_ratio,
@@ -172,6 +173,7 @@ def export_all_static_data() -> None:
                 "pct_change_1d": clean_num(r.pct_change_1d, 2),
                 "rs_rating": clean_int(r.rs_rating),
                 "rs_3m_rating": clean_int(r.rs_3m_rating),
+                "rs_3m_crossed_75_10d": bool(r.rs_3m_crossed_75_10d) if r.rs_3m_crossed_75_10d is not None else False,
                 "mansfield_rs": clean_num(r.mansfield_rs, 2),
                 "market_cap_cr": clean_num(r.market_cap_cr, 1),
                 "pe_ratio": clean_num(r.pe_ratio, 2),
@@ -477,6 +479,7 @@ def _export_history_scan_from_db(con, latest_date) -> None:
             close,
             rs_rating,
             rs_3m_rating,
+            rs_3m_crossed_75_10d,
             mansfield_rs,
             dist_dma_200_pct,
             avg_turnover_20_cr,
@@ -560,6 +563,8 @@ def _export_history_scan_from_db(con, latest_date) -> None:
                 flags |= 16
             if bool(r.is_leader_slipping):
                 flags |= 32
+            if bool(r.rs_3m_crossed_75_10d) if r.rs_3m_crossed_75_10d is not None else False:
+                flags |= 64
             f_arr.append(flags)
 
         stocks_map[sym_str] = {

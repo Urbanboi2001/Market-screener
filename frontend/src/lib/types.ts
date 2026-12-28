@@ -112,6 +112,7 @@ export interface ScreenerStock {
   pct_change_1d: number | null;
   rs_rating: number | null;
   rs_3m_rating?: number | null;
+  rs_3m_crossed_75_10d?: boolean;
   mansfield_rs: number | null;
   market_cap_cr: number | null;
   pe_ratio: number | null;
@@ -252,6 +253,7 @@ export interface HistoricalScanItem {
   max_drawdown_pct: number | null;
   rs_rating: number | null;
   rs_3m_rating: number | null;
+  rs_3m_crossed_75_10d?: boolean;
   mansfield_rs: number | null;
   end_rs_3m_rating: number | null;
   dist_dma_200_pct: number | null;

@@ -147,3 +147,102 @@ def test_market_breadth_internals():
     assert pd.notna(latest["ad_ratio_40d"])
     assert latest["total_turnover_cr"] > 0
 
+
+def test_rs_3m_crossed_75_10d_filter():
+    n_days = 100
+    dates = []
+    cur = date(2025, 1, 1)
+    while len(dates) < n_days:
+        if cur.weekday() < 5:
+            dates.append(cur)
+        cur += timedelta(days=1)
+
+    t = np.arange(n_days, dtype=float)
+    bench_df = pd.DataFrame(
+        {
+            "index_code": "NIFTY500",
+            "trade_date": dates,
+            "open": 20000.0 + t,
+            "high": 20050.0 + t,
+            "low": 19950.0 + t,
+            "close": 20000.0 + t,
+        }
+    )
+
+    # 17 stocks total so top 4 on any day have rs_3m_rating > 75 (80, 86, 93, 99).
+    def _make_df(sym, c):
+        return pd.DataFrame(
+            {
+                "symbol": sym,
+                "trade_date": dates,
+                "open": c,
+                "high": c,
+                "low": c,
+                "close": c,
+                "volume": np.full(n_days, 100_000.0),
+                "turnover_cr": (c * 100_000.0) / 1e7,
+            }
+        )
+
+    series_map = {}
+    # 12 steady laggards/mid-pack stocks
+    for i, slope in enumerate([-0.004, -0.003, -0.002, -0.001, 0.0, 0.0005]):
+        series_map[f"BASE{i}"] = 100.0 * np.exp(slope * t)
+    for i in range(6, 12):
+        series_map[f"BASE{i}"] = 100.0 * np.exp((-0.005 + 0.0001 * i) * t)
+
+    # Sustained top leader: always > 75 well beyond 10 trading days -> False
+    series_map["SUSTAINED"] = 100.0 * np.exp(0.010 * t)
+
+    # Crossed > 75 exactly 11 trading days ago (-11 is >75, -12 was <=75) -> False
+    c_11d = 100.0 * np.exp(0.0002 * t)
+    c_11d[-11:] = c_11d[-11:] * 1.80
+    series_map["CROSSED_11D_AGO"] = c_11d
+
+    # Crossed > 75 exactly 10 trading days ago (-10 is >75, -11 was <=75) -> True
+    c_10d = 100.0 * np.exp(0.0001 * t)
+    c_10d[-10:] = c_10d[-10:] * 1.75
+    series_map["CROSSED_10D_AGO"] = c_10d
+
+    # Fresh crossover 2 days ago -> True
+    c_fresh = 100.0 * np.exp(0.0003 * t)
+    c_fresh[-2:] = c_fresh[-2:] * 2.50
+    series_map["FRESH_CROSS"] = c_fresh
+
+    # Crossed > 75 recently but slipped back <= 75 on the latest day -> False
+    c_slipped = 100.0 * np.exp(0.0002 * t)
+    c_slipped[-5:-1] = c_slipped[-5:-1] * 2.20
+    c_slipped[-1] = c_slipped[-1] * 0.50
+    series_map["SLIPPED_BELOW"] = c_slipped
+
+    prices_df = pd.concat([_make_df(sym, c) for sym, c in series_map.items()], ignore_index=True)
+    stocks_df = pd.DataFrame(
+        {
+            "symbol": list(series_map.keys()),
+            "shares_outstanding": [1e7] * len(series_map),
+            "market_cap_cr": [np.nan] * len(series_map),
+        }
+    )
+
+    metrics = compute_daily_metrics(prices_df, bench_df, stocks_df)
+    latest = metrics[metrics["trade_date"] == dates[-1]].set_index("symbol")
+
+    assert latest.loc["SUSTAINED", "rs_3m_rating"] > 75
+    assert bool(latest.loc["SUSTAINED", "rs_3m_crossed_75_10d"]) is False
+
+    assert latest.loc["CROSSED_11D_AGO", "rs_3m_rating"] > 75
+    assert bool(latest.loc["CROSSED_11D_AGO", "rs_3m_crossed_75_10d"]) is False
+
+    assert latest.loc["CROSSED_10D_AGO", "rs_3m_rating"] > 75
+    assert bool(latest.loc["CROSSED_10D_AGO", "rs_3m_crossed_75_10d"]) is True
+
+    assert latest.loc["FRESH_CROSS", "rs_3m_rating"] > 75
+    assert bool(latest.loc["FRESH_CROSS", "rs_3m_crossed_75_10d"]) is True
+
+    assert latest.loc["SLIPPED_BELOW", "rs_3m_rating"] <= 75
+    assert bool(latest.loc["SLIPPED_BELOW", "rs_3m_crossed_75_10d"]) is False
+
+    assert latest.loc["BASE0", "rs_3m_rating"] <= 75
+    assert bool(latest.loc["BASE0", "rs_3m_crossed_75_10d"]) is False
+
+

@@ -51,6 +51,7 @@ def _build_screener_query(
     rs_max: Optional[int],
     rs3m_min: Optional[int],
     rs3m_max: Optional[int],
+    rs3m_crossed_75_10d: Optional[bool],
     mrs_min: Optional[float],
     mrs_max: Optional[float],
     mcap_min: Optional[float],
@@ -105,6 +106,8 @@ def _build_screener_query(
     if rs3m_max is not None:
         where_clauses.append("m.rs_3m_rating <= ?")
         params.append(rs3m_max)
+    if rs3m_crossed_75_10d is True:
+        where_clauses.append("m.rs_3m_crossed_75_10d = TRUE")
 
     if mrs_min is not None:
         where_clauses.append("m.mansfield_rs >= ?")
@@ -193,6 +196,7 @@ def screen_stocks(
     rs_max: Optional[int] = Query(None),
     rs3m_min: Optional[int] = Query(None),
     rs3m_max: Optional[int] = Query(None),
+    rs3m_crossed_75_10d: Optional[bool] = Query(None),
     mrs_min: Optional[float] = Query(None),
     mrs_max: Optional[float] = Query(None),
     mcap_min: Optional[float] = Query(None),
@@ -227,6 +231,7 @@ def screen_stocks(
             rs_max,
             rs3m_min,
             rs3m_max,
+            rs3m_crossed_75_10d,
             mrs_min,
             mrs_max,
             mcap_min,
@@ -265,6 +270,7 @@ def screen_stocks(
                 m.pct_change_1d,
                 m.rs_rating,
                 m.rs_3m_rating,
+                m.rs_3m_crossed_75_10d,
                 m.mansfield_rs,
                 m.market_cap_cr,
                 s.pe_ratio,
@@ -329,6 +335,7 @@ def screen_stocks(
                     "pct_change_1d": clean_num(r.pct_change_1d, 2),
                     "rs_rating": clean_int(r.rs_rating),
                     "rs_3m_rating": clean_int(r.rs_3m_rating),
+                    "rs_3m_crossed_75_10d": bool(r.rs_3m_crossed_75_10d) if r.rs_3m_crossed_75_10d is not None else False,
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
                     "market_cap_cr": clean_num(r.market_cap_cr, 1),
                     "pe_ratio": clean_num(r.pe_ratio, 2),
@@ -387,6 +394,7 @@ def export_screener_csv(
     rs_max: Optional[int] = Query(None),
     rs3m_min: Optional[int] = Query(None),
     rs3m_max: Optional[int] = Query(None),
+    rs3m_crossed_75_10d: Optional[bool] = Query(None),
     mrs_min: Optional[float] = Query(None),
     mrs_max: Optional[float] = Query(None),
     mcap_min: Optional[float] = Query(None),
@@ -419,6 +427,7 @@ def export_screener_csv(
             rs_max,
             rs3m_min,
             rs3m_max,
+            rs3m_crossed_75_10d,
             mrs_min,
             mrs_max,
             mcap_min,

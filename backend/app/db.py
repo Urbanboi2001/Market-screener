@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
     rs_raw DOUBLE,
     rs_rating INTEGER,
     rs_3m_rating INTEGER,
+    rs_3m_crossed_75_10d BOOLEAN,
     mansfield_rs DOUBLE,
     ret_1m DOUBLE,
     ret_3m DOUBLE,
@@ -191,6 +192,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
         con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS eps_yoy_q1 DOUBLE")
         con.execute("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS latest_quarter VARCHAR")
         con.execute("ALTER TABLE daily_metrics ADD COLUMN IF NOT EXISTS rs_3m_rating INTEGER")
+        con.execute("ALTER TABLE daily_metrics ADD COLUMN IF NOT EXISTS rs_3m_crossed_75_10d BOOLEAN")
         # Ensure a default watchlist exists
         count = con.execute("SELECT COUNT(*) FROM watchlists").fetchone()[0]
         if count == 0:

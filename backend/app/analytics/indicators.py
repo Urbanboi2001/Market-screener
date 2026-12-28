@@ -207,6 +207,15 @@ def compute_daily_metrics(
     rs_3m_rating = np.where(ranks_3m.notna(), np.round(norm_pct_3m * 98.0) + 1.0, np.nan)
     metrics["rs_3m_rating"] = pd.Series(rs_3m_rating, index=metrics.index).clip(1, 99).astype("Int64")
 
+    # Fresh 3M RS breakout: currently > 75 and was <= 75 at least once in the prior 10 trading sessions
+    rs3m_float = metrics["rs_3m_rating"].astype("float64")
+    rs3m_prev_10d_min = rs3m_float.groupby(metrics["symbol"], sort=False).transform(
+        lambda s: s.shift(1).rolling(10, min_periods=1).min()
+    )
+    metrics["rs_3m_crossed_75_10d"] = (
+        (rs3m_float > 75.0) & rs3m_prev_10d_min.notna() & (rs3m_prev_10d_min <= 75.0)
+    ).fillna(False)
+
     # Leaders Slipping: RS 80+ stocks closing below their 50-day EMA today
     metrics["is_leader_slipping"] = (
         (metrics["rs_rating"].fillna(0) >= 80) & metrics["_crossed_below_ema50"]
@@ -234,6 +243,7 @@ def compute_daily_metrics(
         "rs_raw",
         "rs_rating",
         "rs_3m_rating",
+        "rs_3m_crossed_75_10d",
         "mansfield_rs",
         "ret_1m",
         "ret_3m",

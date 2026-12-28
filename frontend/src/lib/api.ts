@@ -161,6 +161,7 @@ function filterAndSortStaticScreener(
   const rsMax = numOrNull(params.rs_max);
   const rs3mMin = numOrNull(params.rs3m_min);
   const rs3mMax = numOrNull(params.rs3m_max);
+  const rs3mCrossed75_10d = params.rs3m_crossed_75_10d === true || params.rs3m_crossed_75_10d === "true";
   const mrsMin = numOrNull(params.mrs_min);
   const mrsMax = numOrNull(params.mrs_max);
   const mcapMin = numOrNull(params.mcap_min);
@@ -198,6 +199,7 @@ function filterAndSortStaticScreener(
     if (rsMax !== null && (it.rs_rating === null || it.rs_rating > rsMax)) continue;
     if (rs3mMin !== null && (it.rs_3m_rating === null || it.rs_3m_rating === undefined || it.rs_3m_rating < rs3mMin)) continue;
     if (rs3mMax !== null && (it.rs_3m_rating === null || it.rs_3m_rating === undefined || it.rs_3m_rating > rs3mMax)) continue;
+    if (rs3mCrossed75_10d && !it.rs_3m_crossed_75_10d) continue;
     if (mrsMin !== null && (it.mansfield_rs === null || it.mansfield_rs < mrsMin)) continue;
     if (mrsMax !== null && (it.mansfield_rs === null || it.mansfield_rs > mrsMax)) continue;
     if (mcapMin !== null && (it.market_cap_cr === null || it.market_cap_cr < mcapMin)) continue;
@@ -324,6 +326,7 @@ function computeHistoricalScan(
   const rsMax = numOrNull(params.rs_max);
   const rs3mMin = numOrNull(params.rs3m_min);
   const rs3mMax = numOrNull(params.rs3m_max);
+  const rs3mCrossed75_10dReq = params.rs3m_crossed_75_10d === true || params.rs3m_crossed_75_10d === "true";
   const mrsMin = numOrNull(params.mrs_min);
   const mrsMax = numOrNull(params.mrs_max);
   const mcapMin = numOrNull(params.mcap_min);
@@ -394,6 +397,7 @@ function computeHistoricalScan(
     const isBreakout = Boolean(flags & 8);
     const isUp4Vol = Boolean(flags & 16);
     const isLeaderSlipping = Boolean(flags & 32);
+    const rs3mCrossed75_10d = Boolean(flags & 64);
 
     const histMcap =
       it.market_cap_cr !== null && it.close !== null && it.close > 0
@@ -405,6 +409,7 @@ function computeHistoricalScan(
     if (rsMax !== null && (rs === null || rs > rsMax)) continue;
     if (rs3mMin !== null && (r3 === null || r3 < rs3mMin)) continue;
     if (rs3mMax !== null && (r3 === null || r3 > rs3mMax)) continue;
+    if (rs3mCrossed75_10dReq && !rs3mCrossed75_10d) continue;
     if (mrsMin !== null && (mrs === null || mrs < mrsMin)) continue;
     if (mrsMax !== null && (mrs === null || mrs > mrsMax)) continue;
     if (mcapMin !== null && (histMcap === null || histMcap < mcapMin)) continue;
@@ -449,6 +454,7 @@ function computeHistoricalScan(
       max_drawdown_pct: maxDrawdownPct,
       rs_rating: rs,
       rs_3m_rating: r3,
+      rs_3m_crossed_75_10d: rs3mCrossed75_10d,
       mansfield_rs: mrs,
       end_rs_3m_rating: hist.r3[oEnd] ?? null,
       dist_dma_200_pct: dist200,

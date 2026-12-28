@@ -43,6 +43,7 @@ interface ScreenerFilters {
   rs_max: string;
   rs3m_min: string;
   rs3m_max: string;
+  rs3m_crossed_75_10d: boolean;
   mrs_min: string;
   mrs_max: string;
   mcap_min: string;
@@ -71,6 +72,7 @@ const DEFAULT_FILTERS: ScreenerFilters = {
   rs_max: "",
   rs3m_min: "",
   rs3m_max: "",
+  rs3m_crossed_75_10d: false,
   mrs_min: "",
   mrs_max: "",
   mcap_min: "",
@@ -102,6 +104,12 @@ const PRESETS: Array<{ label: string; description: string; patch: Partial<Screen
     label: "3M RS Swing Leaders",
     description: "3-Month RS (63D) 85+, Above 200 DMA, Avg Turnover ≥ ₹10 Cr",
     patch: { rs3m_min: "85", dma200_pos: "above", turnover_min: "10" },
+    sortBy: "rs_3m_rating",
+  },
+  {
+    label: "3M RS > 75 (Past 10D Cross)",
+    description: "3M RS crossed above 75 within the past 10 trading days (currently > 75, was ≤ 75 in prior 10D)",
+    patch: { rs3m_crossed_75_10d: true },
     sortBy: "rs_3m_rating",
   },
   {
@@ -169,6 +177,7 @@ function summarizeFilters(rawFilters?: Partial<ScreenerFilters>): string {
   if (f.industry && f.industry !== "ALL") parts.push(f.industry);
   if (f.rs_min || f.rs_max) parts.push(`RS ${f.rs_min || "1"}–${f.rs_max || "99"}`);
   if (f.rs3m_min || f.rs3m_max) parts.push(`3M RS ${f.rs3m_min || "1"}–${f.rs3m_max || "99"}`);
+  if (f.rs3m_crossed_75_10d) parts.push("3M RS > 75 (10D Cross)");
   if (f.mrs_min || f.mrs_max) parts.push(`MRS ${f.mrs_min || "-∞"}..${f.mrs_max || "+∞"}`);
   if (f.mcap_min || f.mcap_max) parts.push(`MCap ₹${f.mcap_min || "0"}–${f.mcap_max || "∞"}Cr`);
   if (f.pe_min || f.pe_max) parts.push(`P/E ${f.pe_min || "0"}–${f.pe_max || "∞"}`);
@@ -463,6 +472,7 @@ function ScreenerContent() {
       rs_max: filters.rs_max || undefined,
       rs3m_min: filters.rs3m_min || undefined,
       rs3m_max: filters.rs3m_max || undefined,
+      rs3m_crossed_75_10d: filters.rs3m_crossed_75_10d ? true : undefined,
       mrs_min: filters.mrs_min || undefined,
       mrs_max: filters.mrs_max || undefined,
       mcap_min: filters.mcap_min || undefined,
@@ -707,7 +717,9 @@ function ScreenerContent() {
         return (b.mansfield_rs ?? -999) - (a.mansfield_rs ?? -999);
       });
 
-      const use3m = sortBy === "rs_3m_rating" || Boolean(filters.rs3m_min || filters.rs3m_max);
+      const use3m =
+        sortBy === "rs_3m_rating" ||
+        Boolean(filters.rs3m_min || filters.rs3m_max || filters.rs3m_crossed_75_10d);
       const rsVals = sortedItems
         .map((x) => (use3m ? (x.rs_3m_rating ?? x.rs_rating) : x.rs_rating))
         .filter((x): x is number => x !== null && x !== undefined);
@@ -748,7 +760,16 @@ function ScreenerContent() {
     });
 
     return groups;
-  }, [groupByIndustry, data?.items, sortBy, sortDir, groupSortBy, filters.rs3m_min, filters.rs3m_max]);
+  }, [
+    groupByIndustry,
+    data?.items,
+    sortBy,
+    sortDir,
+    groupSortBy,
+    filters.rs3m_min,
+    filters.rs3m_max,
+    filters.rs3m_crossed_75_10d,
+  ]);
 
   const navSymbols = useMemo<string[]>(() => {
     if (!data?.items?.length) return [];
@@ -1444,6 +1465,25 @@ function ScreenerContent() {
                 />
                 Stage-2 Trend Template (Close &gt; 50 &gt; 150 &gt; 200 DMA)
               </label>
+              <label
+                className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[#1e3a8a] dark:text-blue-300"
+                title="3M RS Rating is currently > 75 and crossed above 75 (from ≤ 75) within the past 10 trading days"
+              >
+                <input
+                  type="checkbox"
+                  checked={filters.rs3m_crossed_75_10d}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    updateFilter("rs3m_crossed_75_10d", checked);
+                    if (checked) {
+                      setSortBy("rs_3m_rating");
+                      setSortDir("desc");
+                    }
+                  }}
+                  className="rounded border-blue-300 text-[#1e3a8a] focus:ring-[#1e3a8a]"
+                />
+                3M RS &gt; 75 in Past 10D (Fresh Cross)
+              </label>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -1533,7 +1573,8 @@ function ScreenerContent() {
               filters.pat_growth_yoy_min
           )}
           use3mForGroupAvg={
-            sortBy === "rs_3m_rating" || Boolean(filters.rs3m_min || filters.rs3m_max)
+            sortBy === "rs_3m_rating" ||
+            Boolean(filters.rs3m_min || filters.rs3m_max || filters.rs3m_crossed_75_10d)
           }
         />
       ) : (
