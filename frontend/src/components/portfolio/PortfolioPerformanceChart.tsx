@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Activity, KeyRound, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { formatFullDate, formatInr, formatPct, formatShortDate } from "@/lib/format";
 import type { IntradayPortfolioPoint, PortfolioEquityPoint } from "@/lib/portfolio";
 
@@ -27,6 +27,7 @@ interface Props {
   intradayLoading: boolean;
   intradayError: string | null;
   growwConfigured: boolean | null;
+  liveSource?: "groww" | "yahoo" | null;
   hasLiveQuotes: boolean;
   marketOpen: boolean;
   activeRange: PortfolioChartRange;
@@ -63,13 +64,12 @@ export function PortfolioPerformanceChart({
   intradaySessionDate,
   intradayLoading,
   intradayError,
-  growwConfigured,
+  liveSource,
   hasLiveQuotes,
   marketOpen,
   activeRange,
   onRangeChange,
   onRefreshIntraday,
-  onOpenGrowwModal,
 }: Props) {
   const [metric, setMetric] = useState<ChartMetricMode>("value");
 
@@ -149,6 +149,8 @@ export function PortfolioPerformanceChart({
     return null;
   }, [isIntraday, latestIntraday, latestHist, firstHist, metric]);
 
+  const liveBadgeText = liveSource === "groww" ? "Groww Live" : "NSE Live";
+
   return (
     <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
       {/* Header Row */}
@@ -166,7 +168,7 @@ export function PortfolioPerformanceChart({
                   )}
                   <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 </span>
-                Groww Live
+                {liveBadgeText}
               </span>
             )}
             {periodDeltaText && (
@@ -185,8 +187,8 @@ export function PortfolioPerformanceChart({
             {isIntraday
               ? intradaySessionDate
                 ? `5-minute live intraday value across open holdings · Session ${formatFullDate(intradaySessionDate)}`
-                : "5-minute live intraday value via Groww API across your open holdings"
-              : "Daily mark-to-market portfolio value replayed from your transactions + live Groww LTP"}
+                : "5-minute live intraday value across your open holdings"
+              : "Daily mark-to-market portfolio value replayed from your transactions + live NSE LTP"}
           </p>
         </div>
 
@@ -235,12 +237,12 @@ export function PortfolioPerformanceChart({
             ))}
           </div>
 
-          {isIntraday && growwConfigured && (
+          {isIntraday && (
             <button
               type="button"
               onClick={onRefreshIntraday}
               disabled={intradayLoading}
-              title="Refresh 5-min intraday candles from Groww"
+              title="Refresh 5-min intraday candles"
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
             >
               <RefreshCw className={`h-3 w-3 ${intradayLoading ? "animate-spin" : ""}`} />
@@ -252,28 +254,10 @@ export function PortfolioPerformanceChart({
       {/* Chart Body */}
       <div className="mt-4 h-[250px] w-full">
         {isIntraday ? (
-          !growwConfigured ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2.5 rounded-lg border border-dashed border-slate-200 bg-slate-50/60 p-4 text-center dark:border-slate-800 dark:bg-slate-950/40">
-              <KeyRound className="h-6 w-6 text-emerald-600" />
-              <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                Connect your Groww API Key for Live 1D Intraday Graph
-              </div>
-              <p className="max-w-md text-[11px] text-slate-500 dark:text-slate-400">
-                Read-only live prices &amp; 5-minute intraday candles work directly on Vercel without a static IP.
-              </p>
-              <button
-                type="button"
-                onClick={onOpenGrowwModal}
-                className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
-              >
-                <Activity className="h-3.5 w-3.5" />
-                Connect Groww API Key
-              </button>
-            </div>
-          ) : intradayLoading && intradaySeries.length === 0 ? (
+          intradayLoading && intradaySeries.length === 0 ? (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-400">
               <RefreshCw className="h-4 w-4 animate-spin" />
-              Loading live 5-minute candles from Groww...
+              Loading live 5-minute intraday candles...
             </div>
           ) : intradayError && intradaySeries.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-rose-600 dark:text-rose-400">

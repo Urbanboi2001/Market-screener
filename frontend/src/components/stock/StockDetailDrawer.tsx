@@ -317,6 +317,7 @@ export function StockDetailDrawer({
   const [showTrades, setShowTrades] = useState(true);
   const [liveGrowwQuote, setLiveGrowwQuote] = useState<{
     symbol: string;
+    source: "groww" | "yahoo";
     ltp: number;
     open: number | null;
     high: number | null;
@@ -415,7 +416,7 @@ export function StockDetailDrawer({
     };
   }, [symbol, range]);
 
-  // Overlay real-time Groww LTP + today's live candle every 1 second if Groww API is configured
+  // Overlay real-time NSE LTP + today's live candle (1s on Groww paid, 5s on free NSE fallback)
   useEffect(() => {
     let active = true;
     let timerId: number | null = null;
@@ -428,10 +429,11 @@ export function StockDetailDrawer({
           `/api/groww/live-quotes?symbols=${encodeURIComponent(symUpper)}&mode=${mode}&enrich=1`,
           { cache: "no-store" }
         );
-        if (!res.ok) return false;
+        if (!res.ok) return { marketOpen: false, recommendedPollMs: 5000 };
         const json = await res.json();
-        if (!active || !json?.configured) return false;
+        if (!active || !json?.ok) return { marketOpen: false, recommendedPollMs: 5000 };
         const q = json?.quotes?.[symUpper];
+        const source: "groww" | "yahoo" = json.source === "groww" ? "groww" : "yahoo";
         if (q && typeof q.ltp === "number" && q.ltp > 0) {
           setLiveGrowwQuote((prev) => {
             const prevClose = q.prevClose ?? (prev?.symbol === symUpper ? prev.prevClose : null);
@@ -444,6 +446,7 @@ export function StockDetailDrawer({
                   : null);
             return {
               symbol: symUpper,
+              source,
               ltp: q.ltp,
               open: q.open ?? (prev?.symbol === symUpper ? prev.open : null),
               high:
@@ -464,16 +467,19 @@ export function StockDetailDrawer({
             };
           });
         }
-        return Boolean(json.marketOpen);
+        return {
+          marketOpen: Boolean(json.marketOpen),
+          recommendedPollMs: Number(json.recommendedPollMs) || (source === "groww" ? 1000 : 5000),
+        };
       } catch {
-        return false;
+        return { marketOpen: false, recommendedPollMs: 5000 };
       }
     };
 
     const startLoop = async () => {
-      const marketOpen = await fetchLive("full");
+      const info = await fetchLive("full");
       if (!active) return;
-      const delayMs = marketOpen ? 1000 : 5000;
+      const delayMs = info.marketOpen ? info.recommendedPollMs : 10_000;
       const tick = async () => {
         if (!active) return;
         if (document.visibilityState === "visible") {
@@ -951,7 +957,7 @@ export function StockDetailDrawer({
                       <>
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800">
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                          Groww Live
+                          {liveGrowwQuote.source === "groww" ? "Groww Live" : "NSE Live"}
                         </span>
                         <span>EOD base {formatFullDate(currentData.latest_date)}</span>
                       </>

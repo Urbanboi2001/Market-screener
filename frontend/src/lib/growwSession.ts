@@ -14,6 +14,9 @@ interface MemTokenCache {
 }
 
 let memTokenCache: MemTokenCache | null = null;
+let growwLiveDataForbiddenUntil = 0;
+
+const FORBIDDEN_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes when Groww Free Tier returns 403
 
 function configFingerprint(cfg: GrowwStoredConfig): string {
   return [cfg.authMode, cfg.apiKey || "", cfg.accessToken || ""].join("|");
@@ -69,6 +72,15 @@ export async function resolveGrowwSession(): Promise<{
   }
 }
 
+export function isGrowwLiveDataInCooldown(): boolean {
+  return Date.now() < growwLiveDataForbiddenUntil;
+}
+
+export function markGrowwLiveDataForbidden(): void {
+  growwLiveDataForbiddenUntil = Date.now() + FORBIDDEN_COOLDOWN_MS;
+}
+
 export function clearGrowwMemTokenCache(): void {
   memTokenCache = null;
+  growwLiveDataForbiddenUntil = 0;
 }

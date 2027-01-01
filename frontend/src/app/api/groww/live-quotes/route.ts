@@ -6,23 +6,102 @@ import {
   normalizeGrowwSymbol,
   type GrowwLiveQuote,
 } from "@/lib/groww";
-import { clearGrowwMemTokenCache, resolveGrowwSession } from "@/lib/growwSession";
+import {
+  clearGrowwMemTokenCache,
+  isGrowwLiveDataInCooldown,
+  markGrowwLiveDataForbidden,
+  resolveGrowwSession,
+} from "@/lib/growwSession";
+import { fetchYahooLiveQuotes } from "@/lib/yahooLive";
 
 export const dynamic = "force-dynamic";
 
 interface CachedQuoteEntry {
   quote: GrowwLiveQuote;
+  source: "groww" | "yahoo";
   ltpFetchedAt: number;
   fullFetchedAt: number;
 }
 
 const QUOTE_CACHE = new Map<string, CachedQuoteEntry>();
-const LTP_CACHE_TTL_MS = 750; // <1s so every 1-second poll gets a fresh live Groww tick
-const FULL_CACHE_TTL_MS = 45_000; // Refresh OHLC / prevClose / volume metadata every 45s
+const GROWW_LTP_CACHE_TTL_MS = 750; // <1s for paid Groww 1-second ticks
+const GROWW_FULL_CACHE_TTL_MS = 45_000;
+const YAHOO_CACHE_TTL_MS = 4_000; // 4s cache for free Yahoo NSE fallback to avoid 429 rate limits
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
+
+async function serveYahooFallback(
+  symbols: string[],
+  forceRefresh: boolean,
+  marketOpen: boolean,
+  mode: "ltp" | "full",
+  configured: boolean,
+  growwNotice: string | null
+) {
+  const now = Date.now();
+  const resultQuotes: Record<string, GrowwLiveQuote> = {};
+  const toFetch: string[] = [];
+
+  for (const sym of symbols) {
+    const cached = QUOTE_CACHE.get(sym);
+    if (
+      !forceRefresh &&
+      cached &&
+      cached.source === "yahoo" &&
+      now - cached.ltpFetchedAt < YAHOO_CACHE_TTL_MS
+    ) {
+      resultQuotes[sym] = cached.quote;
+    } else {
+      toFetch.push(sym);
+    }
+  }
+
+  if (toFetch.length > 0) {
+    const fresh = await fetchYahooLiveQuotes(toFetch);
+    const fetchedAtMs = Date.now();
+    for (const sym of toFetch) {
+      const q = fresh[sym];
+      if (q) {
+        QUOTE_CACHE.set(sym, {
+          quote: q,
+          source: "yahoo",
+          ltpFetchedAt: fetchedAtMs,
+          fullFetchedAt: fetchedAtMs,
+        });
+        resultQuotes[sym] = q;
+      } else {
+        const prev = QUOTE_CACHE.get(sym);
+        if (prev) resultQuotes[sym] = prev.quote;
+      }
+    }
+  }
+
+  const matchedCount = Object.keys(resultQuotes).length;
+  const unmatchedSymbols = symbols.filter((s) => !resultQuotes[s]);
+
+  return NextResponse.json(
+    {
+      ok: matchedCount > 0,
+      configured,
+      source: "yahoo",
+      mode,
+      marketOpen,
+      recommendedPollMs: 5000,
+      fetchedAt: new Date().toISOString(),
+      matchedCount,
+      requestedCount: symbols.length,
+      unmatchedSymbols,
+      growwNotice,
+      quotes: resultQuotes,
+      ...(matchedCount === 0
+        ? { error: "Could not fetch live NSE prices right now. Showing latest EOD prices." }
+        : {}),
+    },
+    { headers: NO_STORE_HEADERS }
+  );
+}
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -53,6 +132,7 @@ export async function GET(req: NextRequest) {
         source: "groww",
         mode,
         marketOpen,
+        recommendedPollMs: 1000,
         fetchedAt: new Date().toISOString(),
         quotes: {},
       },
@@ -61,56 +141,55 @@ export async function GET(req: NextRequest) {
   }
 
   const session = await resolveGrowwSession();
+
+  // If Groww isn't configured, or previously returned 403 (Free Tier) and not force-retrying, use Yahoo NSE live fallback
   if (!session.configured) {
-    return NextResponse.json(
-      {
-        ok: false,
-        configured: false,
-        source: "none",
-        mode,
-        marketOpen,
-        fetchedAt: new Date().toISOString(),
-        quotes: {},
-        error:
-          "Groww API key not connected. Click 'Connect Groww' to enter your API key for real-time prices.",
-      },
-      { headers: NO_STORE_HEADERS }
+    return serveYahooFallback(symbols, forceRefresh, marketOpen, mode, false, null);
+  }
+
+  if (!forceRefresh && isGrowwLiveDataInCooldown()) {
+    return serveYahooFallback(
+      symbols,
+      false,
+      marketOpen,
+      mode,
+      true,
+      "Groww Free Tier doesn't include paid Live Data (403) — using free live NSE feed."
     );
   }
 
   if (!session.token) {
-    return NextResponse.json(
-      {
-        ok: false,
-        configured: true,
-        source: "groww",
-        mode,
-        marketOpen,
-        fetchedAt: new Date().toISOString(),
-        quotes: {},
-        error: session.error || "Groww authentication failed.",
-      },
-      { status: 502, headers: NO_STORE_HEADERS }
+    return serveYahooFallback(
+      symbols,
+      forceRefresh,
+      marketOpen,
+      mode,
+      true,
+      session.error || "Groww authentication failed — using free live NSE feed."
     );
   }
 
   const now = Date.now();
   const resultQuotes: Record<string, GrowwLiveQuote> = {};
 
-  if (mode === "ltp") {
-    // Fast 1-second real-time tick mode: 1 single batch /v1/live-data/ltp call for up to 50 symbols!
-    const toFetchLtp: string[] = [];
-    for (const sym of symbols) {
-      const cached = QUOTE_CACHE.get(sym);
-      if (!forceRefresh && cached && now - cached.ltpFetchedAt < LTP_CACHE_TTL_MS) {
-        resultQuotes[sym] = cached.quote;
-      } else {
-        toFetchLtp.push(sym);
+  try {
+    if (mode === "ltp") {
+      const toFetchLtp: string[] = [];
+      for (const sym of symbols) {
+        const cached = QUOTE_CACHE.get(sym);
+        if (
+          !forceRefresh &&
+          cached &&
+          cached.source === "groww" &&
+          now - cached.ltpFetchedAt < GROWW_LTP_CACHE_TTL_MS
+        ) {
+          resultQuotes[sym] = cached.quote;
+        } else {
+          toFetchLtp.push(sym);
+        }
       }
-    }
 
-    if (toFetchLtp.length > 0) {
-      try {
+      if (toFetchLtp.length > 0) {
         const ltpMap = await fetchGrowwLiveLtp(toFetchLtp, session.token);
         const fetchedAtMs = Date.now();
         const isoNow = new Date(fetchedAtMs).toISOString();
@@ -134,8 +213,10 @@ export async function GET(req: NextRequest) {
               symbol: sym,
               ltp,
               open: base?.open ?? null,
-              high: base?.high !== null && base?.high !== undefined ? Math.max(base.high, ltp) : null,
-              low: base?.low !== null && base?.low !== undefined ? Math.min(base.low, ltp) : null,
+              high:
+                base?.high !== null && base?.high !== undefined ? Math.max(base.high, ltp) : null,
+              low:
+                base?.low !== null && base?.low !== undefined ? Math.min(base.low, ltp) : null,
               prevClose,
               dayChange,
               dayChangePct,
@@ -145,53 +226,34 @@ export async function GET(req: NextRequest) {
 
             QUOTE_CACHE.set(sym, {
               quote: updated,
+              source: "groww",
               ltpFetchedAt: fetchedAtMs,
-              fullFetchedAt: prev?.fullFetchedAt ?? 0,
+              fullFetchedAt: prev?.source === "groww" ? prev.fullFetchedAt : 0,
             });
             resultQuotes[sym] = updated;
           } else if (prev) {
             resultQuotes[sym] = prev.quote;
           }
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to fetch live LTP from Groww";
-        if (msg.includes("(401)") || msg.includes("(403)")) {
-          clearGrowwMemTokenCache();
+      }
+    } else {
+      const toFetchFull: string[] = [];
+      for (const sym of symbols) {
+        const cached = QUOTE_CACHE.get(sym);
+        if (
+          !forceRefresh &&
+          cached &&
+          cached.source === "groww" &&
+          now - cached.fullFetchedAt < GROWW_FULL_CACHE_TTL_MS &&
+          now - cached.ltpFetchedAt < GROWW_LTP_CACHE_TTL_MS
+        ) {
+          resultQuotes[sym] = cached.quote;
+        } else {
+          toFetchFull.push(sym);
         }
-        return NextResponse.json(
-          {
-            ok: false,
-            configured: true,
-            source: "groww",
-            mode,
-            marketOpen,
-            fetchedAt: new Date().toISOString(),
-            quotes: resultQuotes,
-            error: msg,
-          },
-          { status: 502, headers: NO_STORE_HEADERS }
-        );
       }
-    }
-  } else {
-    // Full metadata refresh (batch LTP + OHLC + quote enrichment for exact prevClose & dayChange)
-    const toFetchFull: string[] = [];
-    for (const sym of symbols) {
-      const cached = QUOTE_CACHE.get(sym);
-      if (
-        !forceRefresh &&
-        cached &&
-        now - cached.fullFetchedAt < FULL_CACHE_TTL_MS &&
-        now - cached.ltpFetchedAt < LTP_CACHE_TTL_MS
-      ) {
-        resultQuotes[sym] = cached.quote;
-      } else {
-        toFetchFull.push(sym);
-      }
-    }
 
-    if (toFetchFull.length > 0) {
-      try {
+      if (toFetchFull.length > 0) {
         const fresh = await fetchGrowwLiveQuotes(toFetchFull, session.token, {
           enrichQuotesLimit,
         });
@@ -199,34 +261,52 @@ export async function GET(req: NextRequest) {
         for (const [sym, q] of Object.entries(fresh)) {
           QUOTE_CACHE.set(sym, {
             quote: q,
+            source: "groww",
             ltpFetchedAt: fetchedAtMs,
             fullFetchedAt: fetchedAtMs,
           });
           resultQuotes[sym] = q;
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to fetch live quotes from Groww";
-        if (msg.includes("(401)") || msg.includes("(403)")) {
-          clearGrowwMemTokenCache();
-        }
-        return NextResponse.json(
-          {
-            ok: false,
-            configured: true,
-            source: "groww",
-            mode,
-            marketOpen,
-            fetchedAt: new Date().toISOString(),
-            quotes: resultQuotes,
-            error: msg,
-          },
-          { status: 502, headers: NO_STORE_HEADERS }
-        );
       }
     }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to fetch live quotes from Groww";
+    if (msg.includes("(403)")) {
+      markGrowwLiveDataForbidden();
+      return serveYahooFallback(
+        symbols,
+        forceRefresh,
+        marketOpen,
+        mode,
+        true,
+        "Groww Free Tier doesn't include paid Live Data (403) — using free live NSE feed."
+      );
+    }
+    if (msg.includes("(401)")) {
+      clearGrowwMemTokenCache();
+    }
+    return serveYahooFallback(
+      symbols,
+      forceRefresh,
+      marketOpen,
+      mode,
+      true,
+      "Groww Live API unavailable — using free live NSE feed."
+    );
   }
 
   const matchedCount = Object.keys(resultQuotes).length;
+  if (matchedCount === 0) {
+    return serveYahooFallback(
+      symbols,
+      forceRefresh,
+      marketOpen,
+      mode,
+      true,
+      "Groww returned no quotes — using free live NSE feed."
+    );
+  }
+
   const unmatchedSymbols = symbols.filter((s) => !resultQuotes[s]);
 
   return NextResponse.json(
@@ -236,10 +316,12 @@ export async function GET(req: NextRequest) {
       source: "groww",
       mode,
       marketOpen,
+      recommendedPollMs: 1000,
       fetchedAt: new Date().toISOString(),
       matchedCount,
       requestedCount: symbols.length,
       unmatchedSymbols,
+      growwNotice: null,
       quotes: resultQuotes,
     },
     { headers: NO_STORE_HEADERS }
