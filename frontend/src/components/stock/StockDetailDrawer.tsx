@@ -30,8 +30,10 @@ import {
   X,
 } from "lucide-react";
 import { CandlestickChart } from "@/components/stock/CandlestickChart";
+import { MomentumIndicatorCharts } from "@/components/stock/MomentumIndicatorCharts";
 import { QuarterlyFundamentalsChart } from "@/components/stock/QuarterlyFundamentalsChart";
 import { api, IS_STATIC_MODE } from "@/lib/api";
+import { computeLivePointTechnicals } from "@/lib/indicators";
 import {
   formatCrores,
   formatFullDate,
@@ -515,8 +517,14 @@ export function StockDetailDrawer({
     const lastBar = baseSeries[baseSeries.length - 1];
     const ltp = liveGrowwQuote.ltp;
 
+    let liveRsi14 = data.summary.rsi_14 ?? null;
+    let liveRoc25 = data.summary.roc_25 ?? null;
+
     if (lastBar) {
       if (lastBar.date === todayIst) {
+        const liveTech = computeLivePointTechnicals(ltp, false, data.indicator_live_ctx);
+        liveRsi14 = liveTech?.rsi_14 ?? lastBar.rsi_14 ?? liveRsi14;
+        liveRoc25 = liveTech?.roc_25 ?? lastBar.roc_25 ?? liveRoc25;
         baseSeries[baseSeries.length - 1] = {
           ...lastBar,
           open: liveGrowwQuote.open ?? lastBar.open ?? ltp,
@@ -524,8 +532,13 @@ export function StockDetailDrawer({
           low: Math.min(liveGrowwQuote.low ?? ltp, lastBar.low ?? ltp, ltp),
           close: ltp,
           volume: liveGrowwQuote.volume ?? lastBar.volume,
+          rsi_14: liveRsi14,
+          roc_25: liveRoc25,
         };
       } else if (todayIst > lastBar.date) {
+        const liveTech = computeLivePointTechnicals(ltp, true, data.indicator_live_ctx);
+        liveRsi14 = liveTech?.rsi_14 ?? lastBar.rsi_14 ?? liveRsi14;
+        liveRoc25 = liveTech?.roc_25 ?? lastBar.roc_25 ?? liveRoc25;
         baseSeries.push({
           ...lastBar,
           date: todayIst,
@@ -534,6 +547,8 @@ export function StockDetailDrawer({
           low: liveGrowwQuote.low ?? ltp,
           close: ltp,
           volume: liveGrowwQuote.volume ?? null,
+          rsi_14: liveRsi14,
+          roc_25: liveRoc25,
         });
       }
     }
@@ -544,6 +559,8 @@ export function StockDetailDrawer({
         ...data.summary,
         close: ltp,
         pct_change_1d: liveGrowwQuote.dayChangePct ?? data.summary.pct_change_1d,
+        rsi_14: liveRsi14,
+        roc_25: liveRoc25,
       },
       series: baseSeries,
     };
@@ -1162,6 +1179,7 @@ export function StockDetailDrawer({
                     <ResponsiveContainer width="100%" height="100%">
                       <ComposedChart
                         data={chartSeries}
+                        syncId="stock-detail-charts"
                         margin={{ top: 18, right: 16, left: 0, bottom: 12 }}
                       >
                       <defs>
@@ -1516,6 +1534,7 @@ export function StockDetailDrawer({
                     <ResponsiveContainer width="100%" height="100%">
                       <ComposedChart
                         data={currentData.series}
+                        syncId="stock-detail-charts"
                         margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
                       >
                         <defs>
@@ -1629,6 +1648,17 @@ export function StockDetailDrawer({
                 )}
               </div>
 
+              {/* RSI (14) & ROC (25) Momentum Sub-charts */}
+              <MomentumIndicatorCharts
+                series={currentData.series}
+                latestRsi14={s.rsi_14}
+                latestRoc25={s.roc_25}
+                scanWindowInfo={scanWindowInfo}
+                showTrades={showTrades}
+                plottedMarkers={plottedMarkers}
+                syncId="stock-detail-charts"
+              />
+
               {/* Quarterly Revenue, PAT & EPS Growth (Last 8 Quarters: Absolute + QoQ & YoY %) */}
               <QuarterlyFundamentalsChart symbol={symbol} initialQuarters={currentData.quarters} />
 
@@ -1652,6 +1682,17 @@ export function StockDetailDrawer({
                       s.mansfield_rs !== null
                         ? `${s.mansfield_rs > 0 ? "+" : ""}${s.mansfield_rs.toFixed(2)}`
                         : "—",
+                  },
+                  {
+                    label: "RSI (14)",
+                    value:
+                      s.rsi_14 !== null && s.rsi_14 !== undefined
+                        ? s.rsi_14.toFixed(1)
+                        : "—",
+                  },
+                  {
+                    label: "ROC (25)",
+                    value: formatPct(s.roc_25 ?? null, 1),
                   },
                   { label: "Market Cap", value: formatCrores(s.market_cap_cr) },
                   {

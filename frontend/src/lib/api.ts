@@ -13,6 +13,7 @@ import type {
   Watchlist,
 } from "./types";
 import type { LiveStockQuote } from "./portfolio";
+import { enrichSeriesWithTechnicals } from "./indicators";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 export const IS_STATIC_MODE = process.env.NEXT_PUBLIC_DATA_MODE === "static";
@@ -882,22 +883,40 @@ export const api = {
         l?: number | null;
         v?: number | null;
       };
-      const normalizedSeries = (detail.series as CompactBar[]).slice(-days).map((b) => ({
+      const normalizedFull = (detail.series as CompactBar[]).map((b) => ({
         ...b,
         open: b.open ?? b.o ?? b.close,
         high: b.high ?? b.h ?? b.close,
         low: b.low ?? b.l ?? b.close,
         volume: b.volume ?? b.v ?? null,
       }));
+      const enriched = enrichSeriesWithTechnicals(normalizedFull, days);
       return {
         ...detail,
         in_watchlist: inWl,
-        series: normalizedSeries,
+        summary: {
+          ...detail.summary,
+          rsi_14: detail.summary.rsi_14 ?? enriched.latestRsi14,
+          roc_25: detail.summary.roc_25 ?? enriched.latestRoc25,
+        },
+        series: enriched.series,
+        indicator_live_ctx: enriched.liveContext,
       };
     }
-    return fetchJson<StockDetailResponse>(
+    const detail = await fetchJson<StockDetailResponse>(
       `/api/stocks/${encodeURIComponent(symbol)}?range=${encodeURIComponent(range)}`
     );
+    const enriched = enrichSeriesWithTechnicals(detail.series);
+    return {
+      ...detail,
+      summary: {
+        ...detail.summary,
+        rsi_14: detail.summary.rsi_14 ?? enriched.latestRsi14,
+        roc_25: detail.summary.roc_25 ?? enriched.latestRoc25,
+      },
+      series: enriched.series,
+      indicator_live_ctx: detail.indicator_live_ctx ?? enriched.liveContext,
+    };
   },
 
   getGrowwChartUrl: (symbol: string) => {

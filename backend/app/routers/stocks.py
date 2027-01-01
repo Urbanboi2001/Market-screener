@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import RedirectResponse
+from app.analytics.indicators import compute_roc, compute_rsi
 from app.db import get_connection, get_latest_complete_trade_date
 from app.ingestion.groww import get_groww_chart_url
 from app.routers.utils import clean_int, clean_num
@@ -7,6 +8,7 @@ from app.routers.utils import clean_int, clean_num
 router = APIRouter(prefix="/api/stocks", tags=["stocks"])
 
 RANGE_DAYS = {"1M": 24, "3M": 65, "6M": 130, "1Y": 255, "2Y": 520}
+INDICATOR_WARMUP_DAYS = 100
 
 
 @router.get("/{symbol}/groww-chart")
@@ -142,13 +144,17 @@ def get_stock_detail(symbol: str, range_period: str = Query("1Y", alias="range")
             ORDER BY p.trade_date DESC
             LIMIT ?
             """,
-            [sym, days],
+            [sym, days + INDICATOR_WARMUP_DAYS],
         ).fetchdf()
 
         if hist_df.empty:
             raise HTTPException(status_code=404, detail=f"No price history for '{sym}'")
 
         hist_df = hist_df.sort_values("trade_date").reset_index(drop=True)
+        hist_df["rsi_14"] = compute_rsi(hist_df["close"], period=14)
+        hist_df["roc_25"] = compute_roc(hist_df["close"], period=25)
+        if len(hist_df) > days:
+            hist_df = hist_df.iloc[-days:].reset_index(drop=True)
         latest = hist_df.iloc[-1]
 
         in_wl = (
@@ -172,6 +178,8 @@ def get_stock_detail(symbol: str, range_period: str = Query("1Y", alias="range")
                     "rs_rating": clean_int(r.rs_rating),
                     "rs_3m_rating": clean_int(r.rs_3m_rating),
                     "mansfield_rs": clean_num(r.mansfield_rs, 2),
+                    "rsi_14": clean_num(r.rsi_14, 2),
+                    "roc_25": clean_num(r.roc_25, 2),
                 }
             )
 
@@ -220,6 +228,8 @@ def get_stock_detail(symbol: str, range_period: str = Query("1Y", alias="range")
                 "ret_1y": clean_num(latest["ret_1y"], 1),
                 "high_52w": clean_num(latest["high_52w"], 2),
                 "pct_from_52w_high": clean_num(latest["pct_from_52w_high"], 1),
+                "rsi_14": clean_num(latest["rsi_14"], 2),
+                "roc_25": clean_num(latest["roc_25"], 2),
             },
             "series": series,
         }

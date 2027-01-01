@@ -52,6 +52,65 @@ def compute_mansfield_rs(close: pd.Series, benchmark_close: pd.Series) -> pd.Ser
     return mrs
 
 
+def compute_rsi(close: pd.Series, period: int = 14) -> pd.Series:
+    """
+    Wilder's Relative Strength Index (default 14-period, RMA smoothing seeded by
+    the SMA of the first `period` price changes). Matches TradingView / Groww.
+    """
+    c = close.astype("float64")
+    out = pd.Series(np.nan, index=c.index, dtype="float64")
+    valid_pos = np.flatnonzero(c.notna().to_numpy())
+    if len(valid_pos) <= period:
+        return out
+
+    vals = c.to_numpy()
+    gains = np.zeros(len(valid_pos), dtype="float64")
+    losses = np.zeros(len(valid_pos), dtype="float64")
+    for k in range(1, len(valid_pos)):
+        delta = vals[valid_pos[k]] - vals[valid_pos[k - 1]]
+        if delta > 0:
+            gains[k] = delta
+        elif delta < 0:
+            losses[k] = -delta
+
+    avg_gain = float(np.mean(gains[1 : period + 1]))
+    avg_loss = float(np.mean(losses[1 : period + 1]))
+
+    def _rsi(ag: float, al: float) -> float:
+        if al == 0.0:
+            return 50.0 if ag == 0.0 else 100.0
+        rs = ag / al
+        return 100.0 - (100.0 / (1.0 + rs))
+
+    out.iloc[valid_pos[period]] = _rsi(avg_gain, avg_loss)
+    for k in range(period + 1, len(valid_pos)):
+        avg_gain = (avg_gain * (period - 1) + gains[k]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[k]) / period
+        out.iloc[valid_pos[k]] = _rsi(avg_gain, avg_loss)
+
+    return out
+
+
+def compute_roc(close: pd.Series, period: int = 25) -> pd.Series:
+    """
+    Rate of Change (%) over `period` trading sessions:
+      ROC(n)_t = ((Close_t - Close_{t-n}) / Close_{t-n}) * 100
+    """
+    c = close.astype("float64")
+    out = pd.Series(np.nan, index=c.index, dtype="float64")
+    valid_pos = np.flatnonzero(c.notna().to_numpy())
+    if len(valid_pos) <= period:
+        return out
+
+    vals = c.to_numpy()
+    for k in range(period, len(valid_pos)):
+        curr = vals[valid_pos[k]]
+        base = vals[valid_pos[k - period]]
+        if base > 0:
+            out.iloc[valid_pos[k]] = ((curr - base) / base) * 100.0
+    return out
+
+
 def compute_daily_metrics(
     prices_df: pd.DataFrame,
     benchmark_df: pd.DataFrame,

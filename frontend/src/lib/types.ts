@@ -203,6 +203,8 @@ export interface StockDetailResponse {
     ret_1y: number | null;
     high_52w: number | null;
     pct_from_52w_high: number | null;
+    rsi_14?: number | null;
+    roc_25?: number | null;
   };
   series: Array<{
     date: string;
@@ -218,8 +220,16 @@ export interface StockDetailResponse {
     rs_rating: number | null;
     rs_3m_rating?: number | null;
     mansfield_rs: number | null;
+    rsi_14?: number | null;
+    roc_25?: number | null;
   }>;
   quarters?: QuarterlyMetric[];
+  indicator_live_ctx?: {
+    prevRsiState: { avgGain: number; avgLoss: number; close: number } | null;
+    lastRsiState: { avgGain: number; avgLoss: number; close: number } | null;
+    roc25BaseForLast: number | null;
+    roc25BaseForNext: number | null;
+  };
 }
 
 export interface HistoricalScanStockSeries {

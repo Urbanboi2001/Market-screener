@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from app.analytics.breadth import compute_universe_breadth
-from app.analytics.indicators import compute_daily_metrics
+from app.analytics.indicators import compute_daily_metrics, compute_roc, compute_rsi
 
 
 def _build_synthetic_fixture(n_days: int = 300):
@@ -246,3 +246,28 @@ def test_rs_3m_crossed_75_10d_filter():
     assert bool(latest.loc["BASE0", "rs_3m_crossed_75_10d"]) is False
 
 
+def test_rsi_14_and_roc_25():
+    # Classic Wilder RSI(14) textbook reference sequence
+    wilder_closes = pd.Series(
+        [
+            44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08,
+            45.89, 46.03, 45.61, 46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64,
+        ]
+    )
+    rsi = compute_rsi(wilder_closes, period=14)
+    assert rsi.iloc[:14].isna().all()
+    assert pytest.approx(rsi.iloc[14], abs=0.05) == 70.46
+    assert pytest.approx(rsi.iloc[15], abs=0.05) == 66.25
+    assert pytest.approx(rsi.iloc[19], abs=0.05) == 57.92
+
+    # Monotonic rise -> RSI == 100; monotonic fall -> RSI == 0; flat -> RSI == 50
+    assert compute_rsi(pd.Series(np.arange(1.0, 25.0)), period=14).iloc[-1] == pytest.approx(100.0)
+    assert compute_rsi(pd.Series(np.arange(25.0, 1.0, -1.0)), period=14).iloc[-1] == pytest.approx(0.0)
+    assert compute_rsi(pd.Series([100.0] * 20), period=14).iloc[-1] == pytest.approx(50.0)
+
+    # ROC(25): ((close[t] - close[t-25]) / close[t-25]) * 100
+    roc_closes = pd.Series([100.0] * 25 + [125.0, 80.0])
+    roc = compute_roc(roc_closes, period=25)
+    assert roc.iloc[:25].isna().all()
+    assert roc.iloc[25] == pytest.approx(25.0)
+    assert roc.iloc[26] == pytest.approx(-20.0)

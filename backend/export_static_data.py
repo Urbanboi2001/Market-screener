@@ -290,7 +290,7 @@ def export_all_static_data() -> None:
                 symbol, trade_date, open, high, low, close, volume,
                 dma_50, dma_200, rs_rating, rs_3m_rating, mansfield_rs
             FROM ranked
-            WHERE rn <= 260
+            WHERE rn <= 300
             ORDER BY symbol ASC, trade_date ASC
             """
         ).fetchdf()
