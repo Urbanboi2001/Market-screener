@@ -73,6 +73,10 @@ export default function TradingJournalPage() {
     date: new Date().toISOString().slice(0, 10),
     shares: "",
     price: "",
+    commission: "",
+    commissionMode: "inr" as "inr" | "pct",
+    slippage: "",
+    slippageMode: "inr" as "inr" | "pct",
     notes: "",
   });
   const [addingTrade, setAddingTrade] = useState(false);
@@ -119,8 +123,14 @@ export default function TradingJournalPage() {
   }, [loadAll]);
 
   const trades = useMemo(
-    () => groupTransactionsIntoTrades(portfolio.transactions, liveQuotes, portfolio.manualPrices),
-    [portfolio.transactions, liveQuotes, portfolio.manualPrices]
+    () =>
+      groupTransactionsIntoTrades(
+        portfolio.transactions,
+        liveQuotes,
+        portfolio.manualPrices,
+        portfolio.costSettings
+      ),
+    [portfolio.transactions, liveQuotes, portfolio.manualPrices, portfolio.costSettings]
   );
 
   // Load first thumbnail for each trade that has screenshots
@@ -262,6 +272,25 @@ export default function TradingJournalPage() {
       setAddError("Please enter a valid NSE symbol, quantity (>0), and price (>0).");
       return;
     }
+    const gross = shares * price;
+    let commission: number | null = null;
+    let slippage: number | null = null;
+    if (addForm.commission.trim() !== "") {
+      const c = Number(addForm.commission);
+      if (!Number.isFinite(c) || c < 0) {
+        setAddError("Commission must be 0 or greater.");
+        return;
+      }
+      commission = Number((addForm.commissionMode === "pct" ? (c / 100) * gross : c).toFixed(2));
+    }
+    if (addForm.slippage.trim() !== "") {
+      const s = Number(addForm.slippage);
+      if (!Number.isFinite(s) || s < 0) {
+        setAddError("Slippage must be 0 or greater.");
+        return;
+      }
+      slippage = Number((addForm.slippageMode === "pct" ? (s / 100) * gross : s).toFixed(2));
+    }
     setAddingTrade(true);
     try {
       const res = await fetch("/api/portfolio", {
@@ -275,6 +304,8 @@ export default function TradingJournalPage() {
           date: addForm.date,
           shares,
           price,
+          commission,
+          slippage,
           notes: addForm.notes.trim() || "Logged via Trading Journal",
         }),
       });
@@ -292,6 +323,10 @@ export default function TradingJournalPage() {
         date: new Date().toISOString().slice(0, 10),
         shares: "",
         price: "",
+        commission: "",
+        commissionMode: "inr",
+        slippage: "",
+        slippageMode: "inr",
         notes: "",
       });
     } catch (err) {
@@ -314,6 +349,8 @@ export default function TradingJournalPage() {
       "Avg Entry",
       "Avg Exit / LTP",
       "Invested (INR)",
+      "Commission (INR)",
+      "Slippage (INR)",
       "Net P/L (INR)",
       "Return %",
       "R-Multiple",
@@ -347,6 +384,8 @@ export default function TradingJournalPage() {
         t.avgEntryPrice.toFixed(2),
         (t.avgExitPrice ?? t.currentPrice).toFixed(2),
         t.investedAmount.toFixed(2),
+        t.totalCommission.toFixed(2),
+        t.totalSlippage.toFixed(2),
         t.netPL.toFixed(2),
         t.returnPct.toFixed(2),
         r !== null ? r.toFixed(2) : "",
@@ -793,6 +832,7 @@ export default function TradingJournalPage() {
         <TradeJournalDrawer
           trade={selectedTrade}
           entry={journal.entries[selectedTrade.tradeKey]}
+          costSettings={portfolio.costSettings}
           onClose={() => setSelectedTradeKey(null)}
           onEntryUpdated={handleEntryUpdated}
         />
@@ -898,6 +938,101 @@ export default function TradingJournalPage() {
                     value={addForm.price}
                     onChange={(e) => setAddForm((f) => ({ ...f, price: e.target.value }))}
                     placeholder="Price"
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Commission
+                    </label>
+                    <div className="inline-flex rounded border border-slate-200 bg-slate-100 p-0.5 text-[10px] font-bold dark:border-slate-700 dark:bg-slate-800">
+                      {(["inr", "pct"] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() =>
+                            setAddForm((f) => {
+                              if (f.commissionMode === m) return f;
+                              const gross = (Number(f.shares) || 0) * (Number(f.price) || 0);
+                              const cur = Number(f.commission);
+                              let nextVal = f.commission;
+                              if (f.commission.trim() !== "" && Number.isFinite(cur) && cur > 0 && gross > 0) {
+                                nextVal =
+                                  m === "pct"
+                                    ? Number(((cur / gross) * 100).toFixed(4)).toString()
+                                    : ((cur / 100) * gross).toFixed(2);
+                              }
+                              return { ...f, commissionMode: m, commission: nextVal };
+                            })
+                          }
+                          className={`rounded px-1.5 py-0.5 ${
+                            addForm.commissionMode === m
+                              ? "bg-[#1e3a8a] text-white"
+                              : "text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {m === "inr" ? "₹" : "%"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={addForm.commission}
+                    onChange={(e) => setAddForm((f) => ({ ...f, commission: e.target.value }))}
+                    placeholder={addForm.commissionMode === "inr" ? "e.g. 40" : "e.g. 0.15"}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Slippage
+                    </label>
+                    <div className="inline-flex rounded border border-slate-200 bg-slate-100 p-0.5 text-[10px] font-bold dark:border-slate-700 dark:bg-slate-800">
+                      {(["inr", "pct"] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() =>
+                            setAddForm((f) => {
+                              if (f.slippageMode === m) return f;
+                              const gross = (Number(f.shares) || 0) * (Number(f.price) || 0);
+                              const cur = Number(f.slippage);
+                              let nextVal = f.slippage;
+                              if (f.slippage.trim() !== "" && Number.isFinite(cur) && cur > 0 && gross > 0) {
+                                nextVal =
+                                  m === "pct"
+                                    ? Number(((cur / gross) * 100).toFixed(4)).toString()
+                                    : ((cur / 100) * gross).toFixed(2);
+                              }
+                              return { ...f, slippageMode: m, slippage: nextVal };
+                            })
+                          }
+                          className={`rounded px-1.5 py-0.5 ${
+                            addForm.slippageMode === m
+                              ? "bg-[#1e3a8a] text-white"
+                              : "text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {m === "inr" ? "₹" : "%"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={addForm.slippage}
+                    onChange={(e) => setAddForm((f) => ({ ...f, slippage: e.target.value }))}
+                    placeholder={addForm.slippageMode === "inr" ? "e.g. 25" : "e.g. 0.10"}
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>

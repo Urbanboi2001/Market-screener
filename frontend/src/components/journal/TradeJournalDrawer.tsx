@@ -36,12 +36,19 @@ import {
   type TradeCycle,
   type TradeJournalEntry,
 } from "@/lib/journal";
-import { computeTrailingStopMetrics } from "@/lib/portfolio";
+import {
+  computeTrailingStopMetrics,
+  getTransactionCommission,
+  getTransactionNetAmount,
+  getTransactionSlippage,
+  type PortfolioCostSettings,
+} from "@/lib/portfolio";
 import type { StockDetailResponse } from "@/lib/types";
 
 interface Props {
   trade: TradeCycle;
   entry?: TradeJournalEntry;
+  costSettings?: Partial<PortfolioCostSettings> | null;
   onClose: () => void;
   onEntryUpdated: (updated: TradeJournalEntry) => void;
 }
@@ -53,7 +60,7 @@ const KIND_LABELS: Record<ScreenshotKind, string> = {
   custom: "Uploaded Chart",
 };
 
-export function TradeJournalDrawer({ trade, entry, onClose, onEntryUpdated }: Props) {
+export function TradeJournalDrawer({ trade, entry, costSettings, onClose, onEntryUpdated }: Props) {
   const { openStock } = useStockDrawer();
   const chartRef = useRef<CandlestickChartHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -933,35 +940,47 @@ export function TradeJournalDrawer({ trade, entry, onClose, onEntryUpdated }: Pr
                     <th className="py-1.5 pr-3">Side</th>
                     <th className="py-1.5 pr-3 text-right">Qty</th>
                     <th className="py-1.5 pr-3 text-right">Price</th>
-                    <th className="py-1.5 pr-3 text-right">Value</th>
+                    <th className="py-1.5 pr-3 text-right">Comm</th>
+                    <th className="py-1.5 pr-3 text-right">Slip</th>
+                    <th className="py-1.5 pr-3 text-right">Net Value</th>
                     <th className="py-1.5">Broker / Note</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800/70">
-                  {trade.transactions.map((tx) => (
-                    <tr key={tx.id}>
-                      <td className="py-1.5 pr-3 text-slate-700 dark:text-slate-300">
-                        {formatFullDate(tx.date)}
-                      </td>
-                      <td className="py-1.5 pr-3">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                            tx.action === "Buy"
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                              : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
-                          }`}
-                        >
-                          {tx.action === "Buy" ? "▲ BUY" : "▼ SELL"}
-                        </span>
-                      </td>
-                      <td className="py-1.5 pr-3 text-right font-medium">{tx.shares}</td>
-                      <td className="py-1.5 pr-3 text-right font-semibold">{formatInr(tx.price)}</td>
-                      <td className="py-1.5 pr-3 text-right text-slate-600 dark:text-slate-300">
-                        {formatInr(tx.shares * tx.price)}
-                      </td>
-                      <td className="py-1.5 text-[11px] text-slate-500">{tx.notes || "—"}</td>
-                    </tr>
-                  ))}
+                  {trade.transactions.map((tx) => {
+                    const comm = getTransactionCommission(tx, costSettings);
+                    const slip = getTransactionSlippage(tx, costSettings);
+                    return (
+                      <tr key={tx.id}>
+                        <td className="py-1.5 pr-3 text-slate-700 dark:text-slate-300">
+                          {formatFullDate(tx.date)}
+                        </td>
+                        <td className="py-1.5 pr-3">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              tx.action === "Buy"
+                                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                                : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
+                            }`}
+                          >
+                            {tx.action === "Buy" ? "▲ BUY" : "▼ SELL"}
+                          </span>
+                        </td>
+                        <td className="py-1.5 pr-3 text-right font-medium">{tx.shares}</td>
+                        <td className="py-1.5 pr-3 text-right font-semibold">{formatInr(tx.price)}</td>
+                        <td className="py-1.5 pr-3 text-right text-amber-600 dark:text-amber-400">
+                          {comm > 0 ? formatInr(comm) : "—"}
+                        </td>
+                        <td className="py-1.5 pr-3 text-right text-amber-600 dark:text-amber-400">
+                          {slip > 0 ? formatInr(slip) : "—"}
+                        </td>
+                        <td className="py-1.5 pr-3 text-right text-slate-600 dark:text-slate-300">
+                          {formatInr(getTransactionNetAmount(tx, costSettings))}
+                        </td>
+                        <td className="py-1.5 text-[11px] text-slate-500">{tx.notes || "—"}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

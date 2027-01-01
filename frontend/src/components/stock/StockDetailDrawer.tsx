@@ -43,8 +43,10 @@ import {
 import {
   computeTrailingStopMetrics,
   fetchPortfolioData,
+  getTransactionTotalCost,
   PORTFOLIO_UPDATED_EVENT,
   snapTradeDateToSeries,
+  type PortfolioCostSettings,
   type PortfolioTransaction,
 } from "@/lib/portfolio";
 import type { StockDetailResponse } from "@/lib/types";
@@ -314,6 +316,9 @@ export function StockDetailDrawer({
   const [error, setError] = useState<string | null>(null);
   const [inWatchlist, setInWatchlist] = useState(false);
   const [stockTransactions, setStockTransactions] = useState<PortfolioTransaction[]>([]);
+  const [portfolioCostSettings, setPortfolioCostSettings] = useState<
+    Partial<PortfolioCostSettings> | undefined
+  >(undefined);
   const [showTrades, setShowTrades] = useState(true);
   const [liveGrowwQuote, setLiveGrowwQuote] = useState<{
     symbol: string;
@@ -384,6 +389,7 @@ export function StockDetailDrawer({
       .filter((t) => t.symbol.trim().toUpperCase() === sym)
       .sort((a, b) => a.date.localeCompare(b.date));
     setStockTransactions(txs);
+    setPortfolioCostSettings(port.costSettings);
   }, [symbol]);
 
   useEffect(() => {
@@ -595,12 +601,13 @@ export function StockDetailDrawer({
     let totalSoldShares = 0;
     let totalSoldAmt = 0;
     for (const tx of stockTransactions) {
+      const txCost = getTransactionTotalCost(tx, portfolioCostSettings);
       if (tx.action === "Buy") {
         totalBoughtShares += tx.shares;
-        totalBoughtAmt += tx.shares * tx.price;
+        totalBoughtAmt += tx.shares * tx.price + txCost;
       } else {
         totalSoldShares += tx.shares;
-        totalSoldAmt += tx.shares * tx.price;
+        totalSoldAmt += tx.shares * tx.price - txCost;
       }
     }
     const sharesHeld = Math.max(0, totalBoughtShares - totalSoldShares);
@@ -626,7 +633,7 @@ export function StockDetailDrawer({
       netPL,
       returnPct,
     };
-  }, [stockTransactions, effectiveData?.summary?.close]);
+  }, [stockTransactions, portfolioCostSettings, effectiveData?.summary?.close]);
 
   // Map trades onto visible chart series dates
   const { plottedMarkers, hiddenTradesCount, tradesByDate } = useMemo(() => {

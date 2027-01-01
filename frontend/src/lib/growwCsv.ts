@@ -160,6 +160,8 @@ export function parseGrowwTradeRows(
   const idxDate = colIdx(["execution date", "trade date", "order date", "date"]);
   const idxStatus = colIdx(["order status", "status"]);
   const idxOrderId = colIdx(["exchange order id", "order id", "trade id", "exchange order"]);
+  const idxCommission = colIdx(["commission", "brokerage", "charges", "fees", "stt"]);
+  const idxSlippage = colIdx(["slippage"]);
 
   const transactions: PortfolioTransaction[] = [];
   const warnings: string[] = [];
@@ -223,6 +225,13 @@ export function parseGrowwTradeRows(
       continue;
     }
 
+    const rawCommission = idxCommission >= 0 ? cleanNumeric(cols[idxCommission]) : NaN;
+    const commission =
+      Number.isFinite(rawCommission) && rawCommission > 0 ? Number(rawCommission.toFixed(2)) : 0;
+    const rawSlippage = idxSlippage >= 0 ? cleanNumeric(cols[idxSlippage]) : NaN;
+    const slippage =
+      Number.isFinite(rawSlippage) && rawSlippage > 0 ? Number(rawSlippage.toFixed(2)) : 0;
+
     const orderRef = idxOrderId >= 0 ? String(cols[idxOrderId] ?? "").trim() : "";
     const displayName = liveQuotes[symbol]?.company_name || rawName.trim() || symbol;
 
@@ -236,6 +245,8 @@ export function parseGrowwTradeRows(
       action,
       shares: Math.round(qty * 1000) / 1000,
       price: Number(price.toFixed(2)),
+      ...(commission > 0 ? { commission } : {}),
+      ...(slippage > 0 ? { slippage } : {}),
       notes: orderRef
         ? `Groww ${sourceLabel} · #${orderRef.slice(-8)}`
         : `Imported from Groww ${sourceLabel}`,

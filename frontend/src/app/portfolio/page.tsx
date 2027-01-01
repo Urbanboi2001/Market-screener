@@ -11,9 +11,11 @@ import {
   CloudOff,
   History,
   LineChart,
+  Pencil,
   Plus,
   Radio,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -24,13 +26,22 @@ import {
   computePortfolioEquitySeries,
   computePortfolioSummary,
   computeTrailingStopMetrics,
+  estimateGrowwDeliveryCommission,
+  estimateSlippage,
+  getTransactionGrossAmount,
+  getTransactionNetAmount,
+  hasManualCost,
   INITIAL_PORTFOLIO_DATA,
   LS_PORTFOLIO_KEY,
   notifyPortfolioUpdated,
+  resolveCostSettings,
+  resolveTransactionCosts,
   type IntradayCandleLite,
   type LiveStockQuote,
+  type PortfolioCostSettings,
   type PortfolioData,
   type PortfolioRiskSettings,
+  type PortfolioTransaction,
   type TrailingStopResult,
   type TransactionAction,
 } from "@/lib/portfolio";
@@ -122,6 +133,7 @@ export default function PortfolioPage() {
 
   // Transaction Modal state
   const [txModalOpen, setTxModalOpen] = useState(false);
+  const [editingTxId, setEditingTxId] = useState<string | null>(null);
   const [growwModalOpen, setGrowwModalOpen] = useState(false);
   const [txSymbol, setTxSymbol] = useState("");
   const [txName, setTxName] = useState("");
@@ -129,6 +141,10 @@ export default function PortfolioPage() {
   const [txDate, setTxDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [txShares, setTxShares] = useState("");
   const [txPrice, setTxPrice] = useState("");
+  const [txCommission, setTxCommission] = useState("");
+  const [txCommissionMode, setTxCommissionMode] = useState<"inr" | "pct">("inr");
+  const [txSlippage, setTxSlippage] = useState("");
+  const [txSlippageMode, setTxSlippageMode] = useState<"inr" | "pct">("inr");
   const [txNotes, setTxNotes] = useState("");
   const [txError, setTxError] = useState<string | null>(null);
   const [txSaving, setTxSaving] = useState(false);
@@ -137,6 +153,7 @@ export default function PortfolioPage() {
   // Transaction Ledger Filters
   const [ledgerSymbolFilter, setLedgerSymbolFilter] = useState("ALL");
   const [ledgerActionFilter, setLedgerActionFilter] = useState<"ALL" | "Buy" | "Sell">("ALL");
+  const [costConfigOpen, setCostConfigOpen] = useState(false);
 
   const saveLocalBackup = (next: PortfolioData) => {
     notifyPortfolioUpdated(next);
@@ -627,6 +644,7 @@ export default function PortfolioPage() {
     shares?: number;
     price?: number;
   }) => {
+    setEditingTxId(null);
     setTxError(null);
     setTxSymbol(prefill?.symbol || "");
     setTxName(prefill?.name || "");
@@ -634,9 +652,121 @@ export default function PortfolioPage() {
     setTxDate(new Date().toISOString().slice(0, 10));
     setTxShares(prefill?.shares ? String(prefill.shares) : "");
     setTxPrice(prefill?.price ? String(prefill.price) : "");
+    setTxCommission("");
+    setTxCommissionMode("inr");
+    setTxSlippage("");
+    setTxSlippageMode("inr");
     setTxNotes("");
     setTxModalOpen(true);
   };
+
+  const costSettings = useMemo(
+    () => resolveCostSettings(portfolio.costSettings),
+    [portfolio.costSettings]
+  );
+
+  const openEditTransactionModal = (tx: PortfolioTransaction) => {
+    setEditingTxId(tx.id);
+    setTxError(null);
+    setTxSymbol(tx.symbol);
+    setTxName(tx.name || "");
+    setTxAction(tx.action);
+    setTxDate(tx.date);
+    setTxShares(String(tx.shares));
+    setTxPrice(String(tx.price));
+    setTxCommission(hasManualCost(tx.commission) ? String(tx.commission) : "");
+    setTxCommissionMode("inr");
+    setTxSlippage(hasManualCost(tx.slippage) ? String(tx.slippage) : "");
+    setTxSlippageMode("inr");
+    setTxNotes(tx.notes || "");
+    setTxModalOpen(true);
+  };
+
+  const txAmountPreview = Math.max(0, (Number(txShares) || 0) * (Number(txPrice) || 0));
+
+  const switchCostInputMode = (
+    field: "commission" | "slippage",
+    nextMode: "inr" | "pct"
+  ) => {
+    const curMode = field === "commission" ? txCommissionMode : txSlippageMode;
+    const curValStr = field === "commission" ? txCommission : txSlippage;
+    const setMode = field === "commission" ? setTxCommissionMode : setTxSlippageMode;
+    const setVal = field === "commission" ? setTxCommission : setTxSlippage;
+    if (curMode === nextMode) return;
+    setMode(nextMode);
+    const parsed = Number(curValStr);
+    if (curValStr.trim() === "" || !Number.isFinite(parsed) || parsed <= 0 || txAmountPreview <= 0) {
+      return;
+    }
+    if (nextMode === "pct") {
+      const pct = (parsed / txAmountPreview) * 100;
+      setVal(Number(pct.toFixed(4)).toString());
+    } else {
+      const inr = (parsed / 100) * txAmountPreview;
+      setVal(inr.toFixed(2));
+    }
+  };
+
+  const resolveManualCostInr = (
+    rawStr: string,
+    mode: "inr" | "pct",
+    gross: number
+  ): number | undefined => {
+    if (rawStr.trim() === "") return undefined;
+    const parsed = Number(rawStr);
+    if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+    const rawInr = mode === "pct" ? (parsed / 100) * gross : parsed;
+    return Number(rawInr.toFixed(2));
+  };
+
+  const autoCommissionPreview = useMemo(
+    () =>
+      estimateGrowwDeliveryCommission(
+        txAction,
+        txAmountPreview,
+        costSettings.includeDpChargesOnSell
+      ),
+    [txAction, txAmountPreview, costSettings.includeDpChargesOnSell]
+  );
+  const autoSlippagePreview = useMemo(
+    () => estimateSlippage(txAmountPreview, costSettings.defaultSlippagePct),
+    [txAmountPreview, costSettings.defaultSlippagePct]
+  );
+
+  const txCommissionManualPreview = resolveManualCostInr(
+    txCommission,
+    txCommissionMode,
+    txAmountPreview
+  );
+  const txSlippageManualPreview = resolveManualCostInr(
+    txSlippage,
+    txSlippageMode,
+    txAmountPreview
+  );
+  const txCommissionIsAutoPreview =
+    txCommissionManualPreview === undefined && costSettings.autoCalculateCommission && txAmountPreview > 0;
+  const txSlippageIsAutoPreview =
+    txSlippageManualPreview === undefined && costSettings.autoCalculateSlippage && txAmountPreview > 0;
+
+  const txCommissionInrPreview =
+    txCommissionManualPreview !== undefined
+      ? txCommissionManualPreview
+      : costSettings.autoCalculateCommission
+        ? autoCommissionPreview.total
+        : 0;
+  const txSlippageInrPreview =
+    txSlippageManualPreview !== undefined
+      ? txSlippageManualPreview
+      : costSettings.autoCalculateSlippage
+        ? autoSlippagePreview
+        : 0;
+  const txTotalCostPreview = Number((txCommissionInrPreview + txSlippageInrPreview).toFixed(2));
+  const txTotalCostPctPreview =
+    txAmountPreview > 0 ? (txTotalCostPreview / txAmountPreview) * 100 : 0;
+  const txNetAmountPreview =
+    txAction === "Buy"
+      ? txAmountPreview + txTotalCostPreview
+      : Math.max(0, txAmountPreview - txTotalCostPreview);
 
   const handleSubmitTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -655,13 +785,37 @@ export default function PortfolioPage() {
       setTxError("Price must be greater than 0.");
       return;
     }
+    if (txCommission.trim() !== "") {
+      const parsedComm = Number(txCommission);
+      if (!Number.isFinite(parsedComm) || parsedComm < 0) {
+        setTxError("Commission must be 0 or greater.");
+        return;
+      }
+    }
+    if (txSlippage.trim() !== "") {
+      const parsedSlip = Number(txSlippage);
+      if (!Number.isFinite(parsedSlip) || parsedSlip < 0) {
+        setTxError("Slippage must be 0 or greater.");
+        return;
+      }
+    }
+
+    const gross = shares * price;
+    const commission = resolveManualCostInr(txCommission, txCommissionMode, gross);
+    const slippage = resolveManualCostInr(txSlippage, txSlippageMode, gross);
 
     // Warn/guard if trying to sell more shares than currently held
     if (txAction === "Sell") {
       const existing = summary.holdings.find((h) => h.symbol === sym);
-      const held = existing?.sharesHeld ?? 0;
-      if (shares > held) {
-        setTxError(`You only hold ${held} shares of ${sym}. Cannot sell ${shares}.`);
+      let availableHeld = existing?.sharesHeld ?? 0;
+      if (editingTxId) {
+        const orig = portfolio.transactions.find((t) => t.id === editingTxId);
+        if (orig && orig.symbol.trim().toUpperCase() === sym) {
+          availableHeld += orig.action === "Sell" ? orig.shares : -orig.shares;
+        }
+      }
+      if (shares > availableHeld + 1e-6) {
+        setTxError(`You only hold ${Math.max(0, availableHeld)} shares of ${sym}. Cannot sell ${shares}.`);
         return;
       }
     }
@@ -669,19 +823,23 @@ export default function PortfolioPage() {
     setTxSaving(true);
     setTxError(null);
     const displayName = txName.trim() || liveQuotes[sym]?.company_name || sym;
+    const isEdit = Boolean(editingTxId);
 
     try {
       const res = await fetch("/api/portfolio", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "add_transaction",
+          action: isEdit ? "update_transaction" : "add_transaction",
+          ...(isEdit ? { id: editingTxId } : {}),
           symbol: sym,
           name: displayName,
           txAction,
           date: txDate,
           shares,
           price,
+          commission: commission !== undefined ? commission : null,
+          slippage: slippage !== undefined ? slippage : null,
           notes: txNotes.trim() || undefined,
         }),
       });
@@ -692,30 +850,34 @@ export default function PortfolioPage() {
           setPortfolio(json.portfolio);
           saveLocalBackup(json.portfolio);
           setTxModalOpen(false);
+          setEditingTxId(null);
           return;
         }
       }
       // Browser-only fallback
+      const savedTx: PortfolioTransaction = {
+        id: editingTxId || `tx_${Date.now()}`,
+        symbol: sym,
+        name: displayName,
+        date: txDate,
+        action: txAction,
+        shares,
+        price,
+        ...(commission !== undefined ? { commission } : {}),
+        ...(slippage !== undefined ? { slippage } : {}),
+        ...(txNotes.trim() ? { notes: txNotes.trim() } : {}),
+      };
       const next: PortfolioData = {
         ...portfolio,
-        transactions: [
-          ...portfolio.transactions,
-          {
-            id: `tx_${Date.now()}`,
-            symbol: sym,
-            name: displayName,
-            date: txDate,
-            action: txAction,
-            shares,
-            price,
-            ...(txNotes.trim() ? { notes: txNotes.trim() } : {}),
-          },
-        ],
+        transactions: isEdit
+          ? portfolio.transactions.map((t) => (t.id === editingTxId ? savedTx : t))
+          : [...portfolio.transactions, savedTx],
         manualPrices: { ...portfolio.manualPrices, [sym]: portfolio.manualPrices[sym] || price },
       };
       setPortfolio(next);
       saveLocalBackup(next);
       setTxModalOpen(false);
+      setEditingTxId(null);
     } catch {
       setTxError("Failed to save transaction.");
     } finally {
@@ -764,6 +926,22 @@ export default function PortfolioPage() {
     }
   };
 
+  const handleUpdateCostSettings = async (patch: Partial<PortfolioCostSettings>) => {
+    const nextCostSettings = resolveCostSettings({ ...costSettings, ...patch });
+    const next: PortfolioData = { ...portfolio, costSettings: nextCostSettings };
+    setPortfolio(next);
+    saveLocalBackup(next);
+    try {
+      await fetch("/api/portfolio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_cost_settings", costSettings: nextCostSettings }),
+      });
+    } catch {
+      // ignore
+    }
+  };
+
   const filteredTransactions = useMemo(() => {
     return [...portfolio.transactions]
       .filter((t) => {
@@ -774,7 +952,25 @@ export default function PortfolioPage() {
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [portfolio.transactions, ledgerSymbolFilter, ledgerActionFilter]);
 
-  const txAmountPreview = (Number(txShares) || 0) * (Number(txPrice) || 0);
+  const filteredLedgerCosts = useMemo(() => {
+    let commission = 0;
+    let slippage = 0;
+    let grossValue = 0;
+    for (const tx of filteredTransactions) {
+      const resolved = resolveTransactionCosts(tx, costSettings);
+      commission += resolved.commission;
+      slippage += resolved.slippage;
+      grossValue += getTransactionGrossAmount(tx);
+    }
+    const total = commission + slippage;
+    const pctOfPortfolio =
+      summary.totals.totalPortfolioValue > 0
+        ? (total / summary.totals.totalPortfolioValue) * 100
+        : total === 0
+          ? 0
+          : null;
+    return { commission, slippage, total, grossValue, pctOfPortfolio };
+  }, [filteredTransactions, costSettings, summary.totals.totalPortfolioValue]);
 
   return (
     <div className="space-y-6">
@@ -956,8 +1152,8 @@ export default function PortfolioPage() {
       {/* TAB 1: PORTFOLIO SUMMARY */}
       {tab === "summary" && (
         <div className="space-y-6">
-          {/* Top 6 KPI Cards (exact match to Excel Portfolio Summary rows 3-5) */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          {/* Top KPI Cards + Dedicated Commission & Slippage KPI */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div
               className={`rounded-xl border p-4 shadow-sm transition-colors duration-300 ${
                 portfolioValueFlash === "up"
@@ -1002,7 +1198,11 @@ export default function PortfolioPage() {
               <div className="mt-1.5 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
                 {formatInr(summary.totals.totalInvested)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-400">Total Invested Capital</div>
+              <div className="mt-1 text-[11px] text-slate-400">
+                {summary.totals.totalTradingCosts > 0
+                  ? "Total Capital (incl. Buy Costs)"
+                  : "Total Invested Capital"}
+              </div>
             </div>
 
             <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -1020,7 +1220,7 @@ export default function PortfolioPage() {
                   ? "₹0.00"
                   : formatSignedInr(summary.totals.netRealizedPL)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-400">Booked Gains / Losses</div>
+              <div className="mt-1 text-[11px] text-slate-400">Booked Gains / Losses (Net)</div>
             </div>
 
             <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -1038,7 +1238,7 @@ export default function PortfolioPage() {
                   ? "₹0.00"
                   : formatSignedInr(summary.totals.netUnrealizedPL)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-400">Open Position Gains</div>
+              <div className="mt-1 text-[11px] text-slate-400">Open Position Gains (Net)</div>
             </div>
 
             <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -1054,7 +1254,7 @@ export default function PortfolioPage() {
               >
                 {formatPct(summary.totals.overallReturnPct)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-400">Total Portfolio ROI</div>
+              <div className="mt-1 text-[11px] text-slate-400">Net After-Cost Portfolio ROI</div>
             </div>
 
             <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -1071,6 +1271,190 @@ export default function PortfolioPage() {
                 {summary.edge.portfolioEdge.toFixed(2)}
               </div>
               <div className="mt-1 text-[11px] text-slate-400">Risk-Adjusted Edge</div>
+            </div>
+
+            {/* Dedicated Commission & Slippage KPI (% of Total Portfolio Value) */}
+            <div
+              className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:col-span-2"
+              title="Total Commission + Slippage across all transactions as a percentage of Total Portfolio Value (deducted from Net P/L & Return %)"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Commission &amp; Slippage
+                  </span>
+                  {(costSettings.autoCalculateCommission || costSettings.autoCalculateSlippage) && (
+                    <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[8.5px] font-bold uppercase text-[#1e3a8a] ring-1 ring-blue-200/70 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800/60">
+                      Auto
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[9.5px] font-semibold text-amber-700 ring-1 ring-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/70">
+                    % of Portfolio Value
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCostConfigOpen((v) => !v)}
+                    title="Configure auto-calculated Groww fees & default slippage %"
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                      costConfigOpen
+                        ? "border-[#1e3a8a] bg-[#1e3a8a] text-white"
+                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    Settings
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-baseline gap-2">
+                    <span
+                      className={`text-xl font-bold tabular-nums ${
+                        summary.totals.totalTradingCosts > 0
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-slate-900 dark:text-white"
+                      }`}
+                    >
+                      {summary.totals.totalCostsPctOfPortfolio !== null
+                        ? `${summary.totals.totalCostsPctOfPortfolio.toFixed(2)}%`
+                        : "—"}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                      ({formatInr(summary.totals.totalTradingCosts)})
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-400">
+                    {costSettings.autoCalculateCommission
+                      ? "Groww NSE Delivery fees"
+                      : "Manual commission"}
+                    {" · "}
+                    {costSettings.autoCalculateSlippage
+                      ? `${costSettings.defaultSlippagePct}% auto slippage`
+                      : "Manual slippage"}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-800/50">
+                    <div className="text-[9.5px] font-semibold uppercase tracking-wide text-slate-500">
+                      Commission
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        {summary.totals.commissionPctOfPortfolio !== null
+                          ? `${summary.totals.commissionPctOfPortfolio.toFixed(2)}%`
+                          : "—"}
+                      </span>
+                      <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        {formatInr(summary.totals.totalCommission)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-100 bg-slate-50/80 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-800/50">
+                    <div className="text-[9.5px] font-semibold uppercase tracking-wide text-slate-500">
+                      Slippage
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        {summary.totals.slippagePctOfPortfolio !== null
+                          ? `${summary.totals.slippagePctOfPortfolio.toFixed(2)}%`
+                          : "—"}
+                      </span>
+                      <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        {formatInr(summary.totals.totalSlippage)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {costConfigOpen && (
+                <div className="mt-3 space-y-2.5 rounded-lg border border-slate-200/80 bg-slate-50/90 p-3 text-[11px] dark:border-slate-700/80 dark:bg-slate-800/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={costSettings.autoCalculateCommission}
+                        onChange={(e) =>
+                          handleUpdateCostSettings({ autoCalculateCommission: e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 accent-[#1e3a8a]"
+                      />
+                      Auto Groww Delivery Fees
+                    </label>
+                    {costSettings.autoCalculateCommission && (
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={costSettings.includeDpChargesOnSell}
+                          onChange={(e) =>
+                            handleUpdateCostSettings({ includeDpChargesOnSell: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-[#1e3a8a]"
+                        />
+                        Sell DP Charge (₹20 + GST)
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2 dark:border-slate-700/70">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={costSettings.autoCalculateSlippage}
+                        onChange={(e) =>
+                          handleUpdateCostSettings({ autoCalculateSlippage: e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 accent-[#1e3a8a]"
+                      />
+                      Auto Slippage
+                    </label>
+                    {costSettings.autoCalculateSlippage && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1">
+                          <input
+                            type="number"
+                            min="0"
+                            max="5"
+                            step="0.01"
+                            value={costSettings.defaultSlippagePct}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (Number.isFinite(v) && v >= 0 && v <= 5) {
+                                handleUpdateCostSettings({ defaultSlippagePct: v });
+                              }
+                            }}
+                            className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-600 dark:bg-slate-900"
+                          />
+                          <span className="font-semibold text-slate-500">%</span>
+                        </div>
+                        {[0.05, 0.1, 0.2].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => handleUpdateCostSettings({ defaultSlippagePct: preset })}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                              Math.abs(costSettings.defaultSlippagePct - preset) < 1e-6
+                                ? "bg-[#1e3a8a] text-white"
+                                : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                            }`}
+                          >
+                            {preset.toFixed(2)}%
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    Applies to all transactions without a manual override. Edit any trade in the Transactions tab to enter exact ₹ or % values.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1113,6 +1497,12 @@ export default function PortfolioPage() {
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Cur Val</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Invested</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Realized</th>
+                    <th
+                      className="whitespace-nowrap px-1.5 py-2 text-right"
+                      title="Total Commission + Slippage across this holding's transactions"
+                    >
+                      Costs
+                    </th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Real P/L</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Unreal P/L</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Net P/L</th>
@@ -1124,13 +1514,13 @@ export default function PortfolioPage() {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {loading && summary.holdings.length === 0 ? (
                     <tr>
-                      <td colSpan={14} className="py-8 text-center text-slate-400">
+                      <td colSpan={15} className="py-8 text-center text-slate-400">
                         Loading portfolio &amp; live NSE prices...
                       </td>
                     </tr>
                   ) : summary.holdings.length === 0 ? (
                     <tr>
-                      <td colSpan={14} className="py-8 text-center text-slate-400">
+                      <td colSpan={15} className="py-8 text-center text-slate-400">
                         No holdings yet. Click &quot;Add Stock / Transaction&quot; above to record your first Buy!
                       </td>
                     </tr>
@@ -1300,6 +1690,20 @@ export default function PortfolioPage() {
                           {formatInr(h.realizedAmount)}
                         </td>
                         <td
+                          className={`whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums ${
+                            h.totalTradingCosts > 0
+                              ? "font-semibold text-amber-600 dark:text-amber-400"
+                              : "text-slate-400"
+                          }`}
+                          title={
+                            h.totalTradingCosts > 0
+                              ? `Commission: ${formatInr(h.totalCommission)} · Slippage: ${formatInr(h.totalSlippage)} (${h.tradingCostsPctOfPortfolio.toFixed(2)}% of portfolio)`
+                              : "No commission or slippage logged"
+                          }
+                        >
+                          {h.totalTradingCosts > 0 ? formatInr(h.totalTradingCosts) : "—"}
+                        </td>
+                        <td
                           className={`whitespace-nowrap px-1.5 py-1.5 text-right font-semibold tabular-nums ${
                             h.realizedPL > 0
                               ? "text-emerald-600 dark:text-emerald-400"
@@ -1417,6 +1821,14 @@ export default function PortfolioPage() {
                       </td>
                       <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatInr(summary.totals.totalRealizedAmount)}
+                      </td>
+                      <td
+                        className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums text-amber-200"
+                        title={`Commission: ${formatInr(summary.totals.totalCommission)} · Slippage: ${formatInr(summary.totals.totalSlippage)}`}
+                      >
+                        {summary.totals.totalTradingCosts > 0
+                          ? formatInr(summary.totals.totalTradingCosts)
+                          : "—"}
                       </td>
                       <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatSignedInr(summary.totals.netRealizedPL)}
@@ -1572,14 +1984,36 @@ export default function PortfolioPage() {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => openTransactionModal({ action: "Buy" })}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e3a8a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e40af]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Log Buy / Sell
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/80 px-3 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800/60">
+                <span className="text-slate-500">Comm:</span>
+                <span className="font-bold tabular-nums text-slate-800 dark:text-slate-100">
+                  {formatInr(filteredLedgerCosts.commission)}
+                </span>
+                <span className="text-slate-300 dark:text-slate-600">·</span>
+                <span className="text-slate-500">Slip:</span>
+                <span className="font-bold tabular-nums text-slate-800 dark:text-slate-100">
+                  {formatInr(filteredLedgerCosts.slippage)}
+                </span>
+                <span className="text-slate-300 dark:text-slate-600">·</span>
+                <span className="text-slate-500">Total:</span>
+                <span className="font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                  {formatInr(filteredLedgerCosts.total)}
+                  {filteredLedgerCosts.pctOfPortfolio !== null
+                    ? ` (${filteredLedgerCosts.pctOfPortfolio.toFixed(2)}% of port.)`
+                    : ""}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => openTransactionModal({ action: "Buy" })}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e3a8a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e40af]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Log Buy / Sell
+              </button>
+            </div>
           </div>
 
           <div className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -1592,7 +2026,9 @@ export default function PortfolioPage() {
                     <th className="px-3 py-3">Action</th>
                     <th className="px-3 py-3 text-right">Shares</th>
                     <th className="px-3 py-3 text-right">Price (₹)</th>
-                    <th className="px-3 py-3 text-right">Total Amount (₹)</th>
+                    <th className="px-3 py-3 text-right">Commission</th>
+                    <th className="px-3 py-3 text-right">Slippage</th>
+                    <th className="px-3 py-3 text-right">Net Amount (₹)</th>
                     <th className="px-3 py-3">Notes</th>
                     <th className="px-4 py-3 text-right" />
                   </tr>
@@ -1600,64 +2036,142 @@ export default function PortfolioPage() {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredTransactions.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-slate-400">
+                      <td colSpan={10} className="py-10 text-center text-slate-400">
                         No transactions match the selected filter.
                       </td>
                     </tr>
                   ) : (
-                    filteredTransactions.map((tx) => (
-                      <tr key={tx.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50">
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                          {tx.date}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => openStock(tx.symbol, { range: "3M" })}
-                            title={`View ${tx.symbol} chart with entry & exit markers`}
-                            className="inline-flex items-center gap-1.5 text-left hover:underline"
+                    filteredTransactions.map((tx) => {
+                      const gross = getTransactionGrossAmount(tx);
+                      const resolved = resolveTransactionCosts(tx, costSettings);
+                      const comm = resolved.commission;
+                      const slip = resolved.slippage;
+                      const totalCost = resolved.totalCost;
+                      const netAmt = getTransactionNetAmount(tx, costSettings);
+                      const commPct = gross > 0 ? (comm / gross) * 100 : 0;
+                      const slipPct = gross > 0 ? (slip / gross) * 100 : 0;
+                      const commTooltip = resolved.breakdown
+                        ? `Auto Groww NSE Delivery · Brokerage ${formatInr(resolved.breakdown.brokerage)} · STT ${formatInr(resolved.breakdown.stt)} · Exch/SEBI/IPFT ${formatInr(resolved.breakdown.exchangeTxn + resolved.breakdown.sebi + resolved.breakdown.ipft)}${resolved.breakdown.stampDuty > 0 ? ` · Stamp ${formatInr(resolved.breakdown.stampDuty)}` : ""}${resolved.breakdown.dpCharges > 0 ? ` · DP ${formatInr(resolved.breakdown.dpCharges)}` : ""} · GST ${formatInr(resolved.breakdown.gst)}`
+                        : hasManualCost(tx.commission)
+                          ? "Manual commission override"
+                          : "No commission";
+                      const slipTooltip = resolved.slippageIsAuto
+                        ? `Auto slippage (${costSettings.defaultSlippagePct}% of gross trade value)`
+                        : hasManualCost(tx.slippage)
+                          ? "Manual slippage override"
+                          : "No slippage";
+
+                      return (
+                        <tr key={tx.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50">
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                            {tx.date}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openStock(tx.symbol, { range: "3M" })}
+                              title={`View ${tx.symbol} chart with entry & exit markers`}
+                              className="inline-flex items-center gap-1.5 text-left hover:underline"
+                            >
+                              <LineChart className="h-3.5 w-3.5 text-[#1e3a8a] dark:text-blue-400" />
+                              <span className="font-bold text-[#1e3a8a] dark:text-blue-400">{tx.symbol}</span>
+                              <span className="text-slate-500">{tx.name}</span>
+                            </button>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                tx.action === "Buy"
+                                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                  : "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                              }`}
+                            >
+                              {tx.action === "Buy" ? (
+                                <ArrowDownLeft className="h-3 w-3" />
+                              ) : (
+                                <ArrowUpRight className="h-3 w-3" />
+                              )}
+                              {tx.action}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
+                            {tx.shares.toLocaleString("en-IN")}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">{formatInr(tx.price)}</td>
+                          <td
+                            className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
+                            title={commTooltip}
                           >
-                            <LineChart className="h-3.5 w-3.5 text-[#1e3a8a] dark:text-blue-400" />
-                            <span className="font-bold text-[#1e3a8a] dark:text-blue-400">{tx.symbol}</span>
-                            <span className="text-slate-500">{tx.name}</span>
-                          </button>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                              tx.action === "Buy"
-                                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                                : "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
-                            }`}
-                          >
-                            {tx.action === "Buy" ? (
-                              <ArrowDownLeft className="h-3 w-3" />
+                            {comm > 0 ? (
+                              <div>
+                                <div className="inline-flex items-center justify-end gap-1 font-semibold text-amber-700 dark:text-amber-300">
+                                  {resolved.commissionIsAuto && (
+                                    <span className="rounded bg-blue-50 px-1 py-0.2 text-[8.5px] font-bold uppercase text-[#1e3a8a] dark:bg-blue-950/70 dark:text-blue-300">
+                                      Auto
+                                    </span>
+                                  )}
+                                  <span>{formatInr(comm)}</span>
+                                </div>
+                                <div className="text-[10px] text-slate-400">{commPct.toFixed(2)}%</div>
+                              </div>
                             ) : (
-                              <ArrowUpRight className="h-3 w-3" />
+                              <span className="text-slate-400">—</span>
                             )}
-                            {tx.action}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
-                          {tx.shares.toLocaleString("en-IN")}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">{formatInr(tx.price)}</td>
-                        <td className="px-3 py-2.5 text-right font-bold tabular-nums text-slate-900 dark:text-white">
-                          {formatInr(tx.shares * tx.price)}
-                        </td>
-                        <td className="px-3 py-2.5 text-slate-500">{tx.notes || "—"}</td>
-                        <td className="px-4 py-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTransaction(tx.id)}
-                            title="Delete transaction"
-                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950"
+                          </td>
+                          <td
+                            className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums"
+                            title={slipTooltip}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                            {slip > 0 ? (
+                              <div>
+                                <div className="inline-flex items-center justify-end gap-1 font-semibold text-amber-700 dark:text-amber-300">
+                                  {resolved.slippageIsAuto && (
+                                    <span className="rounded bg-blue-50 px-1 py-0.2 text-[8.5px] font-bold uppercase text-[#1e3a8a] dark:bg-blue-950/70 dark:text-blue-300">
+                                      Auto
+                                    </span>
+                                  )}
+                                  <span>{formatInr(slip)}</span>
+                                </div>
+                                <div className="text-[10px] text-slate-400">{slipPct.toFixed(2)}%</div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {formatInr(netAmt)}
+                            </div>
+                            {totalCost > 0 && (
+                              <div className="text-[10px] text-slate-400">
+                                Gross {formatInr(gross)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-500">{tx.notes || "—"}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditTransactionModal(tx)}
+                                title="Edit transaction (override commission, slippage, price, shares)"
+                                className="rounded p-1 text-slate-400 hover:bg-blue-50 hover:text-[#1e3a8a] dark:hover:bg-blue-950 dark:hover:text-blue-300"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTransaction(tx.id)}
+                                title="Delete transaction"
+                                className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1685,22 +2199,28 @@ export default function PortfolioPage() {
         />
       )}
 
-      {/* ADD / BUY / SELL TRANSACTION MODAL */}
+      {/* ADD / EDIT TRANSACTION MODAL */}
       {txModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[1px]"
-          onClick={() => setTxModalOpen(false)}
+          onClick={() => {
+            setTxModalOpen(false);
+            setEditingTxId(null);
+          }}
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Record Portfolio Transaction
+                {editingTxId ? "Edit Portfolio Transaction" : "Record Portfolio Transaction"}
               </h2>
               <button
-                onClick={() => setTxModalOpen(false)}
+                onClick={() => {
+                  setTxModalOpen(false);
+                  setEditingTxId(null);
+                }}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
@@ -1808,8 +2328,8 @@ export default function PortfolioPage() {
                   <input
                     type="number"
                     required
-                    min="1"
-                    step="1"
+                    min="0.001"
+                    step="any"
                     value={txShares}
                     onChange={(e) => setTxShares(e.target.value)}
                     placeholder="e.g. 25"
@@ -1833,6 +2353,139 @@ export default function PortfolioPage() {
                 </div>
               </div>
 
+              {/* Commission & Slippage inputs with per-field ₹ / % toggles + Auto fallback */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Commission
+                      </label>
+                      {txCommission.trim() !== "" && costSettings.autoCalculateCommission && (
+                        <button
+                          type="button"
+                          onClick={() => setTxCommission("")}
+                          className="text-[9.5px] font-semibold text-[#1e3a8a] hover:underline dark:text-blue-400"
+                        >
+                          Use Auto
+                        </button>
+                      )}
+                    </div>
+                    <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[10px] font-bold dark:border-slate-700 dark:bg-slate-800">
+                      {(["inr", "pct"] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => switchCostInputMode("commission", m)}
+                          className={`rounded px-1.5 py-0.5 transition ${
+                            txCommissionMode === m
+                              ? "bg-[#1e3a8a] text-white"
+                              : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                          }`}
+                        >
+                          {m === "inr" ? "₹" : "%"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={txCommission}
+                    onChange={(e) => setTxCommission(e.target.value)}
+                    placeholder={
+                      costSettings.autoCalculateCommission
+                        ? txAmountPreview > 0
+                          ? `Auto: ${
+                              txCommissionMode === "inr"
+                                ? autoCommissionPreview.total.toFixed(2)
+                                : ((autoCommissionPreview.total / txAmountPreview) * 100).toFixed(2)
+                            }`
+                          : "Auto (Groww fees)"
+                        : txCommissionMode === "inr"
+                          ? "e.g. 45.00"
+                          : "e.g. 0.15"
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <div className="mt-1 text-[10px] tabular-nums text-slate-400">
+                    {txCommissionIsAutoPreview
+                      ? `Auto Groww: ${formatInr(txCommissionInrPreview)} (${((txCommissionInrPreview / txAmountPreview) * 100).toFixed(2)}%)`
+                      : txCommission.trim() !== "" && txCommissionMode === "pct"
+                        ? `= ${formatInr(txCommissionInrPreview)}`
+                        : txCommission.trim() !== "" && txAmountPreview > 0
+                          ? `= ${((txCommissionInrPreview / txAmountPreview) * 100).toFixed(2)}% of trade`
+                          : "Leave blank for Auto Groww fees"}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Slippage
+                      </label>
+                      {txSlippage.trim() !== "" && costSettings.autoCalculateSlippage && (
+                        <button
+                          type="button"
+                          onClick={() => setTxSlippage("")}
+                          className="text-[9.5px] font-semibold text-[#1e3a8a] hover:underline dark:text-blue-400"
+                        >
+                          Use Auto
+                        </button>
+                      )}
+                    </div>
+                    <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-[10px] font-bold dark:border-slate-700 dark:bg-slate-800">
+                      {(["inr", "pct"] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => switchCostInputMode("slippage", m)}
+                          className={`rounded px-1.5 py-0.5 transition ${
+                            txSlippageMode === m
+                              ? "bg-[#1e3a8a] text-white"
+                              : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                          }`}
+                        >
+                          {m === "inr" ? "₹" : "%"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={txSlippage}
+                    onChange={(e) => setTxSlippage(e.target.value)}
+                    placeholder={
+                      costSettings.autoCalculateSlippage
+                        ? txAmountPreview > 0
+                          ? `Auto: ${
+                              txSlippageMode === "inr"
+                                ? autoSlippagePreview.toFixed(2)
+                                : costSettings.defaultSlippagePct.toFixed(2)
+                            }`
+                          : `Auto (${costSettings.defaultSlippagePct}%)`
+                        : txSlippageMode === "inr"
+                          ? "e.g. 30.00"
+                          : "e.g. 0.10"
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold tabular-nums outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <div className="mt-1 text-[10px] tabular-nums text-slate-400">
+                    {txSlippageIsAutoPreview
+                      ? `Auto ${costSettings.defaultSlippagePct}%: ${formatInr(txSlippageInrPreview)}`
+                      : txSlippage.trim() !== "" && txSlippageMode === "pct"
+                        ? `= ${formatInr(txSlippageInrPreview)}`
+                        : txSlippage.trim() !== "" && txAmountPreview > 0
+                          ? `= ${((txSlippageInrPreview / txAmountPreview) * 100).toFixed(2)}% of trade`
+                          : `Leave blank for Auto (${costSettings.defaultSlippagePct}%)`}
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   Notes (Optional)
@@ -1846,11 +2499,29 @@ export default function PortfolioPage() {
                 />
               </div>
 
-              <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60">
-                <span className="text-slate-500">Transaction Value</span>
-                <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-white">
-                  {formatInr(txAmountPreview)}
-                </span>
+              <div className="space-y-1.5 rounded-lg bg-slate-50 px-3 py-2.5 text-xs dark:bg-slate-800/60">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Gross Trade Value</span>
+                  <span className="font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                    {formatInr(txAmountPreview)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Commission + Slippage</span>
+                  <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                    {txTotalCostPreview > 0
+                      ? `${formatInr(txTotalCostPreview)} (${txTotalCostPctPreview.toFixed(2)}%)`
+                      : "₹0.00"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between border-t border-slate-200/80 pt-1.5 dark:border-slate-700/80">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    {txAction === "Buy" ? "Net Buy Outflow" : "Net Sell Proceeds"}
+                  </span>
+                  <span className="text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                    {formatInr(txNetAmountPreview)}
+                  </span>
+                </div>
               </div>
 
               {txError && (
@@ -1862,7 +2533,10 @@ export default function PortfolioPage() {
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setTxModalOpen(false)}
+                  onClick={() => {
+                    setTxModalOpen(false);
+                    setEditingTxId(null);
+                  }}
                   className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
                 >
                   Cancel
@@ -1872,7 +2546,11 @@ export default function PortfolioPage() {
                   disabled={txSaving}
                   className="rounded-lg bg-[#1e3a8a] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e40af] disabled:opacity-50"
                 >
-                  {txSaving ? "Saving..." : `Save ${txAction}`}
+                  {txSaving
+                    ? "Saving..."
+                    : editingTxId
+                      ? "Update Transaction"
+                      : `Save ${txAction}`}
                 </button>
               </div>
             </form>

@@ -3,6 +3,8 @@ import { readStoreKey, writeStoreKey } from "@/lib/cloudStore";
 import {
   DEFAULT_RISK_SETTINGS,
   INITIAL_PORTFOLIO_DATA,
+  resolveCostSettings,
+  sanitizeCostValue,
   type PortfolioData,
   type PortfolioTransaction,
 } from "@/lib/portfolio";
@@ -10,6 +12,17 @@ import {
 export const dynamic = "force-dynamic";
 
 const PORTFOLIO_KEY = "marketpulse:portfolio:v1";
+
+function parseManualCostInput(raw: unknown): { valid: boolean; value: number | undefined } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { valid: true, value: undefined };
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    return { valid: false, value: undefined };
+  }
+  return { valid: true, value: Number(n.toFixed(2)) };
+}
 
 function normalizePortfolio(raw: unknown): PortfolioData {
   if (!raw || typeof raw !== "object") {
@@ -26,6 +39,9 @@ function normalizePortfolio(raw: unknown): PortfolioData {
       ...DEFAULT_RISK_SETTINGS,
       ...(obj.riskSettings && typeof obj.riskSettings === "object" ? obj.riskSettings : {}),
     },
+    costSettings: resolveCostSettings(
+      obj.costSettings && typeof obj.costSettings === "object" ? obj.costSettings : undefined
+    ),
   };
 }
 
@@ -55,9 +71,17 @@ export async function POST(req: NextRequest) {
       const price = Number(body?.price);
       const date = String(body?.date || new Date().toISOString().slice(0, 10));
       const notes = body?.notes ? String(body.notes).trim() : undefined;
+      const commParsed = parseManualCostInput(body?.commission);
+      const slipParsed = parseManualCostInput(body?.slippage);
 
       if (!symbol || !Number.isFinite(shares) || shares <= 0 || !Number.isFinite(price) || price <= 0) {
         return NextResponse.json({ error: "Valid symbol, shares (>0), and price (>0) are required" }, { status: 400 });
+      }
+      if (!commParsed.valid) {
+        return NextResponse.json({ error: "Commission must be a non-negative number" }, { status: 400 });
+      }
+      if (!slipParsed.valid) {
+        return NextResponse.json({ error: "Slippage must be a non-negative number" }, { status: 400 });
       }
 
       const newTx: PortfolioTransaction = {
@@ -68,6 +92,8 @@ export async function POST(req: NextRequest) {
         action: txAction,
         shares,
         price,
+        ...(commParsed.value !== undefined ? { commission: commParsed.value } : {}),
+        ...(slipParsed.value !== undefined ? { slippage: slipParsed.value } : {}),
         ...(notes ? { notes } : {}),
       };
 
@@ -81,6 +107,69 @@ export async function POST(req: NextRequest) {
       };
       const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
       return NextResponse.json({ storage, ok, transaction: newTx, portfolio: next });
+    }
+
+    if (action === "update_transaction") {
+      const id = String(body?.id || "");
+      const idx = current.transactions.findIndex((t) => t.id === id);
+      if (!id || idx < 0) {
+        return NextResponse.json({ error: "Transaction not found" }, { status: 404 });
+      }
+      const existingTx = current.transactions[idx];
+      const symbol = String(body?.symbol ?? existingTx.symbol).trim().toUpperCase();
+      const name = String(body?.name ?? existingTx.name ?? symbol).trim();
+      const txAction = (body?.txAction ?? existingTx.action) === "Sell" ? "Sell" : "Buy";
+      const shares = Number(body?.shares ?? existingTx.shares);
+      const price = Number(body?.price ?? existingTx.price);
+      const date = String(body?.date ?? existingTx.date);
+      const notes =
+        body?.notes !== undefined
+          ? String(body.notes || "").trim() || undefined
+          : existingTx.notes;
+      const commParsed =
+        body?.commission !== undefined
+          ? parseManualCostInput(body.commission)
+          : { valid: true, value: existingTx.commission };
+      const slipParsed =
+        body?.slippage !== undefined
+          ? parseManualCostInput(body.slippage)
+          : { valid: true, value: existingTx.slippage };
+
+      if (!symbol || !Number.isFinite(shares) || shares <= 0 || !Number.isFinite(price) || price <= 0) {
+        return NextResponse.json({ error: "Valid symbol, shares (>0), and price (>0) are required" }, { status: 400 });
+      }
+      if (!commParsed.valid) {
+        return NextResponse.json({ error: "Commission must be a non-negative number" }, { status: 400 });
+      }
+      if (!slipParsed.valid) {
+        return NextResponse.json({ error: "Slippage must be a non-negative number" }, { status: 400 });
+      }
+
+      const updatedTx: PortfolioTransaction = {
+        id: existingTx.id,
+        symbol,
+        name,
+        date,
+        action: txAction,
+        shares,
+        price,
+        ...(commParsed.value !== undefined ? { commission: commParsed.value } : {}),
+        ...(slipParsed.value !== undefined ? { slippage: slipParsed.value } : {}),
+        ...(notes ? { notes } : {}),
+      };
+
+      const nextTransactions = [...current.transactions];
+      nextTransactions[idx] = updatedTx;
+      const next: PortfolioData = {
+        ...current,
+        transactions: nextTransactions,
+        manualPrices: {
+          ...current.manualPrices,
+          [symbol]: current.manualPrices[symbol] || price,
+        },
+      };
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
+      return NextResponse.json({ storage, ok, transaction: updatedTx, portfolio: next });
     }
 
     if (action === "delete_transaction") {
@@ -100,6 +189,18 @@ export async function POST(req: NextRequest) {
           ...current.riskSettings,
           ...(body?.riskSettings || {}),
         },
+      };
+      const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
+      return NextResponse.json({ storage, ok, portfolio: next });
+    }
+
+    if (action === "update_cost_settings") {
+      const next: PortfolioData = {
+        ...current,
+        costSettings: resolveCostSettings({
+          ...resolveCostSettings(current.costSettings),
+          ...(body?.costSettings && typeof body.costSettings === "object" ? body.costSettings : {}),
+        }),
       };
       const { storage, ok } = await writeStoreKey(PORTFOLIO_KEY, next);
       return NextResponse.json({ storage, ok, portfolio: next });
@@ -161,6 +262,8 @@ export async function POST(req: NextRequest) {
         }
         seenIds.add(id);
         seenFp.add(fp);
+        const commission = sanitizeCostValue(rawTx.commission);
+        const slippage = sanitizeCostValue(rawTx.slippage);
         nextTransactions.push({
           id,
           symbol,
@@ -169,6 +272,8 @@ export async function POST(req: NextRequest) {
           action: txAction,
           shares,
           price: Number(price.toFixed(2)),
+          ...(commission > 0 ? { commission } : {}),
+          ...(slippage > 0 ? { slippage } : {}),
           ...(rawTx.notes ? { notes: String(rawTx.notes).trim() } : {}),
         });
         if (!nextManualPrices[symbol]) nextManualPrices[symbol] = Number(price.toFixed(2));

@@ -8,7 +8,223 @@ export interface PortfolioTransaction {
   action: TransactionAction;
   shares: number;
   price: number;
+  commission?: number; // Manual override in ₹ (when undefined, auto-calculated if enabled)
+  slippage?: number; // Manual override in ₹ (when undefined, auto-calculated if enabled)
   notes?: string;
+}
+
+export interface PortfolioCostSettings {
+  autoCalculateCommission: boolean; // Auto-calculate Groww NSE Equity Delivery charges when tx.commission is unset
+  autoCalculateSlippage: boolean; // Auto-calculate slippage % when tx.slippage is unset
+  defaultSlippagePct: number; // Default slippage % per transaction leg (e.g. 0.10%)
+  includeDpChargesOnSell: boolean; // Include ₹20 + 18% GST DP fee on delivery Sell orders (₹3.50 + GST if < ₹100)
+}
+
+export const DEFAULT_COST_SETTINGS: PortfolioCostSettings = {
+  autoCalculateCommission: true,
+  autoCalculateSlippage: true,
+  defaultSlippagePct: 0.1,
+  includeDpChargesOnSell: true,
+};
+
+export interface GrowwChargeBreakdown {
+  brokerage: number;
+  stt: number;
+  exchangeTxn: number;
+  sebi: number;
+  ipft: number;
+  stampDuty: number;
+  dpCharges: number;
+  gst: number;
+  total: number;
+}
+
+export interface ResolvedTransactionCosts {
+  commission: number;
+  slippage: number;
+  totalCost: number;
+  commissionIsAuto: boolean;
+  slippageIsAuto: boolean;
+  breakdown: GrowwChargeBreakdown | null;
+}
+
+export function resolveCostSettings(
+  raw?: Partial<PortfolioCostSettings> | null
+): PortfolioCostSettings {
+  const defaultSlippagePct =
+    raw && typeof raw.defaultSlippagePct === "number" && Number.isFinite(raw.defaultSlippagePct) && raw.defaultSlippagePct >= 0
+      ? Number(raw.defaultSlippagePct.toFixed(4))
+      : DEFAULT_COST_SETTINGS.defaultSlippagePct;
+
+  return {
+    autoCalculateCommission:
+      typeof raw?.autoCalculateCommission === "boolean"
+        ? raw.autoCalculateCommission
+        : DEFAULT_COST_SETTINGS.autoCalculateCommission,
+    autoCalculateSlippage:
+      typeof raw?.autoCalculateSlippage === "boolean"
+        ? raw.autoCalculateSlippage
+        : DEFAULT_COST_SETTINGS.autoCalculateSlippage,
+    defaultSlippagePct,
+    includeDpChargesOnSell:
+      typeof raw?.includeDpChargesOnSell === "boolean"
+        ? raw.includeDpChargesOnSell
+        : DEFAULT_COST_SETTINGS.includeDpChargesOnSell,
+  };
+}
+
+export function sanitizeCostValue(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Number(n.toFixed(2));
+}
+
+export function hasManualCost(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+export function getTransactionGrossAmount(
+  tx: Pick<PortfolioTransaction, "shares" | "price">
+): number {
+  return Math.max(0, Number(tx.shares) || 0) * Math.max(0, Number(tx.price) || 0);
+}
+
+/**
+ * Estimates Groww NSE Equity Delivery charges per executed order:
+ * - Brokerage: lower of ₹20 or 0.1% (min ₹5, capped at SEBI 2.5% limit for tiny orders)
+ * - STT: 0.1% on Buy & Sell
+ * - NSE Exchange Transaction: 0.00297%
+ * - SEBI Turnover: 0.0001%
+ * - NSE IPFT: 0.0001%
+ * - Stamp Duty: 0.015% on Buy only
+ * - DP Charges (Sell delivery): ₹20 (₹16.50 Groww + ₹3.50 CDSL) for sell value ≥ ₹100, else ₹3.50
+ * - GST: 18% on Brokerage + Exchange + SEBI + IPFT + DP Charges
+ */
+export function estimateGrowwDeliveryCommission(
+  action: TransactionAction,
+  grossAmount: number,
+  includeDpCharges = true
+): GrowwChargeBreakdown {
+  if (!Number.isFinite(grossAmount) || grossAmount <= 0) {
+    return {
+      brokerage: 0,
+      stt: 0,
+      exchangeTxn: 0,
+      sebi: 0,
+      ipft: 0,
+      stampDuty: 0,
+      dpCharges: 0,
+      gst: 0,
+      total: 0,
+    };
+  }
+
+  const maxRegBrokerage = grossAmount * 0.025;
+  const brokerage =
+    maxRegBrokerage <= 5
+      ? maxRegBrokerage
+      : Math.max(Math.min(grossAmount * 0.001, 20), 5);
+  const stt = grossAmount * 0.001;
+  const exchangeTxn = grossAmount * 0.0000297;
+  const sebi = grossAmount * 0.000001;
+  const ipft = grossAmount * 0.000001;
+  const stampDuty = action === "Buy" ? grossAmount * 0.00015 : 0;
+  const dpCharges =
+    action === "Sell" && includeDpCharges ? (grossAmount >= 100 ? 20 : 3.5) : 0;
+  const gst = (brokerage + exchangeTxn + sebi + ipft + dpCharges) * 0.18;
+  const total = Number(
+    (brokerage + stt + exchangeTxn + sebi + ipft + stampDuty + dpCharges + gst).toFixed(2)
+  );
+
+  return {
+    brokerage: Number(brokerage.toFixed(2)),
+    stt: Number(stt.toFixed(2)),
+    exchangeTxn: Number(exchangeTxn.toFixed(2)),
+    sebi: Number(sebi.toFixed(2)),
+    ipft: Number(ipft.toFixed(2)),
+    stampDuty: Number(stampDuty.toFixed(2)),
+    dpCharges: Number(dpCharges.toFixed(2)),
+    gst: Number(gst.toFixed(2)),
+    total,
+  };
+}
+
+export function estimateSlippage(grossAmount: number, slippagePct: number): number {
+  if (!Number.isFinite(grossAmount) || grossAmount <= 0) return 0;
+  if (!Number.isFinite(slippagePct) || slippagePct <= 0) return 0;
+  return Number(((grossAmount * slippagePct) / 100).toFixed(2));
+}
+
+export function resolveTransactionCosts(
+  tx: Pick<PortfolioTransaction, "action" | "shares" | "price" | "commission" | "slippage">,
+  costSettings?: Partial<PortfolioCostSettings> | null
+): ResolvedTransactionCosts {
+  const settings = resolveCostSettings(costSettings);
+  const gross = getTransactionGrossAmount(tx);
+
+  let commission = 0;
+  let commissionIsAuto = false;
+  let breakdown: GrowwChargeBreakdown | null = null;
+
+  if (hasManualCost(tx.commission)) {
+    commission = Number(tx.commission.toFixed(2));
+  } else if (settings.autoCalculateCommission && gross > 0) {
+    breakdown = estimateGrowwDeliveryCommission(
+      tx.action,
+      gross,
+      settings.includeDpChargesOnSell
+    );
+    commission = breakdown.total;
+    commissionIsAuto = true;
+  }
+
+  let slippage = 0;
+  let slippageIsAuto = false;
+  if (hasManualCost(tx.slippage)) {
+    slippage = Number(tx.slippage.toFixed(2));
+  } else if (settings.autoCalculateSlippage && gross > 0) {
+    slippage = estimateSlippage(gross, settings.defaultSlippagePct);
+    slippageIsAuto = slippage > 0;
+  }
+
+  return {
+    commission,
+    slippage,
+    totalCost: Number((commission + slippage).toFixed(2)),
+    commissionIsAuto,
+    slippageIsAuto,
+    breakdown,
+  };
+}
+
+export function getTransactionCommission(
+  tx: Pick<PortfolioTransaction, "action" | "shares" | "price" | "commission" | "slippage">,
+  costSettings?: Partial<PortfolioCostSettings> | null
+): number {
+  return resolveTransactionCosts(tx, costSettings).commission;
+}
+
+export function getTransactionSlippage(
+  tx: Pick<PortfolioTransaction, "action" | "shares" | "price" | "commission" | "slippage">,
+  costSettings?: Partial<PortfolioCostSettings> | null
+): number {
+  return resolveTransactionCosts(tx, costSettings).slippage;
+}
+
+export function getTransactionTotalCost(
+  tx: Pick<PortfolioTransaction, "action" | "shares" | "price" | "commission" | "slippage">,
+  costSettings?: Partial<PortfolioCostSettings> | null
+): number {
+  return resolveTransactionCosts(tx, costSettings).totalCost;
+}
+
+export function getTransactionNetAmount(
+  tx: Pick<PortfolioTransaction, "action" | "shares" | "price" | "commission" | "slippage">,
+  costSettings?: Partial<PortfolioCostSettings> | null
+): number {
+  const gross = getTransactionGrossAmount(tx);
+  const cost = getTransactionTotalCost(tx, costSettings);
+  return tx.action === "Buy" ? gross + cost : gross - cost;
 }
 
 export interface PortfolioRiskSettings {
@@ -22,6 +238,7 @@ export interface PortfolioData {
   transactions: PortfolioTransaction[];
   manualPrices: Record<string, number>; // Fallback prices if symbol not in NSE feed
   riskSettings: PortfolioRiskSettings;
+  costSettings?: PortfolioCostSettings;
 }
 
 export interface HoldingSummary {
@@ -41,6 +258,10 @@ export interface HoldingSummary {
   currentValue: number;
   totalInvested: number;
   realizedAmount: number;
+  totalCommission: number;
+  totalSlippage: number;
+  totalTradingCosts: number;
+  tradingCostsPctOfPortfolio: number;
   realizedPL: number;
   unrealizedPL: number;
   netTotalPL: number;
@@ -75,6 +296,12 @@ export interface PortfolioSummaryResult {
     totalPortfolioValue: number;
     totalInvested: number;
     totalRealizedAmount: number;
+    totalCommission: number;
+    totalSlippage: number;
+    totalTradingCosts: number;
+    commissionPctOfPortfolio: number | null;
+    slippagePctOfPortfolio: number | null;
+    totalCostsPctOfPortfolio: number | null;
     netRealizedPL: number;
     netUnrealizedPL: number;
     netTotalPL: number;
@@ -216,6 +443,7 @@ export const INITIAL_PORTFOLIO_DATA: PortfolioData = {
     SYNCOMF: 27.2,
   },
   riskSettings: { ...DEFAULT_RISK_SETTINGS },
+  costSettings: { ...DEFAULT_COST_SETTINGS },
 };
 
 export interface LiveStockQuote {
@@ -245,6 +473,7 @@ export function computePortfolioSummary(
   liveQuotes: Record<string, LiveStockQuote>
 ): PortfolioSummaryResult {
   const settings = { ...DEFAULT_RISK_SETTINGS, ...(data.riskSettings || {}) };
+  const costSettings = resolveCostSettings(data.costSettings);
   const bySymbol = new Map<string, PortfolioTransaction[]>();
   const symbolOrder: string[] = [];
 
@@ -271,22 +500,31 @@ export function computePortfolioSummary(
     let sellShares = 0;
     let totalInvested = 0;
     let realizedAmount = 0;
+    let totalCommission = 0;
+    let totalSlippage = 0;
     let lastTxPrice = 0;
 
     for (const t of txs) {
       const qty = Math.max(0, Number(t.shares) || 0);
       const px = Math.max(0, Number(t.price) || 0);
       const amt = qty * px;
+      const resolved = resolveTransactionCosts(t, costSettings);
+      const comm = resolved.commission;
+      const slip = resolved.slippage;
+      const txCost = resolved.totalCost;
+      totalCommission += comm;
+      totalSlippage += slip;
       if (px > 0) lastTxPrice = px;
       if (t.action === "Buy") {
         buyShares += qty;
-        totalInvested += amt;
+        totalInvested += amt + txCost;
       } else {
         sellShares += qty;
-        realizedAmount += amt;
+        realizedAmount += amt - txCost;
       }
     }
 
+    const totalTradingCosts = totalCommission + totalSlippage;
     const sharesHeld = Math.max(0, buyShares - sellShares);
     const avgBuyPrice = buyShares > 0 ? totalInvested / buyShares : 0;
 
@@ -321,7 +559,7 @@ export function computePortfolioSummary(
     }
 
     const currentValue = currentPrice * sharesHeld;
-    // Matches Excel sheet formulas I11 (Realized P/L) & I12 (Unrealized P/L)
+    // Matches Excel sheet formulas I11 (Realized P/L) & I12 (Unrealized P/L), net of commission & slippage
     const realizedPL = buyShares > 0 ? realizedAmount - sellShares * avgBuyPrice : 0;
     const unrealizedPL = buyShares > 0 ? currentValue - sharesHeld * avgBuyPrice : 0;
     const netTotalPL = currentValue + realizedAmount - totalInvested;
@@ -344,6 +582,10 @@ export function computePortfolioSummary(
       currentValue,
       totalInvested,
       realizedAmount,
+      totalCommission,
+      totalSlippage,
+      totalTradingCosts,
+      tradingCostsPctOfPortfolio: 0,
       realizedPL,
       unrealizedPL,
       netTotalPL,
@@ -363,6 +605,27 @@ export function computePortfolioSummary(
   const totalPortfolioValue = draftHoldings.reduce((s, h) => s + h.currentValue, 0);
   const grandTotalInvested = draftHoldings.reduce((s, h) => s + h.totalInvested, 0);
   const totalRealizedAmount = draftHoldings.reduce((s, h) => s + h.realizedAmount, 0);
+  const totalCommission = draftHoldings.reduce((s, h) => s + h.totalCommission, 0);
+  const totalSlippage = draftHoldings.reduce((s, h) => s + h.totalSlippage, 0);
+  const totalTradingCosts = totalCommission + totalSlippage;
+  const commissionPctOfPortfolio =
+    totalPortfolioValue > 0
+      ? (totalCommission / totalPortfolioValue) * 100
+      : totalCommission === 0
+        ? 0
+        : null;
+  const slippagePctOfPortfolio =
+    totalPortfolioValue > 0
+      ? (totalSlippage / totalPortfolioValue) * 100
+      : totalSlippage === 0
+        ? 0
+        : null;
+  const totalCostsPctOfPortfolio =
+    totalPortfolioValue > 0
+      ? (totalTradingCosts / totalPortfolioValue) * 100
+      : totalTradingCosts === 0
+        ? 0
+        : null;
   const netRealizedPL = draftHoldings.reduce((s, h) => s + h.realizedPL, 0);
   const netUnrealizedPL = draftHoldings.reduce((s, h) => s + h.unrealizedPL, 0);
   const netTotalPL = draftHoldings.reduce((s, h) => s + h.netTotalPL, 0);
@@ -384,6 +647,8 @@ export function computePortfolioSummary(
   const holdings = draftHoldings.map((h) => {
     const pctOfTotalValue = totalPortfolioValue > 0 ? (h.currentValue / totalPortfolioValue) * 100 : 0;
     const portfolioImpactPct = grandTotalInvested > 0 ? (h.netTotalPL / grandTotalInvested) * 100 : 0;
+    const tradingCostsPctOfPortfolio =
+      totalPortfolioValue > 0 ? (h.totalTradingCosts / totalPortfolioValue) * 100 : 0;
 
     let stopLoss2Pct: number | null = null;
     let stopLossDistancePct: number | null = null;
@@ -402,6 +667,7 @@ export function computePortfolioSummary(
       ...h,
       pctOfTotalValue,
       portfolioImpactPct,
+      tradingCostsPctOfPortfolio,
       stopLoss2Pct,
       stopLossDistancePct,
       capitalAtRisk,
@@ -439,6 +705,12 @@ export function computePortfolioSummary(
       totalPortfolioValue,
       totalInvested: grandTotalInvested,
       totalRealizedAmount,
+      totalCommission,
+      totalSlippage,
+      totalTradingCosts,
+      commissionPctOfPortfolio,
+      slippagePctOfPortfolio,
+      totalCostsPctOfPortfolio,
       netRealizedPL,
       netUnrealizedPL,
       netTotalPL,
@@ -741,6 +1013,7 @@ export function computePortfolioEquitySeries(
     }
   >();
 
+  const costSettings = resolveCostSettings(data.costSettings);
   let txCursor = 0;
   const points: PortfolioEquityPoint[] = [];
 
@@ -753,6 +1026,7 @@ export function computePortfolioEquitySeries(
       const qty = Math.max(0, Number(tx.shares) || 0);
       const px = Math.max(0, Number(tx.price) || 0);
       if (qty <= 0 || px <= 0) continue;
+      const txCost = getTransactionTotalCost(tx, costSettings);
 
       let st = state.get(sym);
       if (!st) {
@@ -762,10 +1036,10 @@ export function computePortfolioEquitySeries(
       st.lastPrice = px;
       if (tx.action === "Buy") {
         st.buyShares += qty;
-        st.totalBought += qty * px;
+        st.totalBought += qty * px + txCost;
       } else {
         st.sellShares += qty;
-        st.realizedAmt += qty * px;
+        st.realizedAmt += qty * px - txCost;
       }
     }
 

@@ -1,4 +1,11 @@
-import type { LiveStockQuote, PortfolioTransaction } from "@/lib/portfolio";
+import {
+  getTransactionCommission,
+  getTransactionSlippage,
+  getTransactionTotalCost,
+  type LiveStockQuote,
+  type PortfolioCostSettings,
+  type PortfolioTransaction,
+} from "@/lib/portfolio";
 
 export type TradeStatus = "Open" | "Partial" | "Closed";
 
@@ -19,6 +26,9 @@ export interface TradeCycle {
   currentPrice: number;
   investedAmount: number;
   realizedAmount: number;
+  totalCommission: number;
+  totalSlippage: number;
+  totalTradingCosts: number;
   openValue: number;
   realizedPL: number;
   unrealizedPL: number;
@@ -118,7 +128,8 @@ function diffCalendarDays(startDate: string, endDate: string): number {
 export function groupTransactionsIntoTrades(
   transactions: PortfolioTransaction[],
   liveQuotes: Record<string, LiveStockQuote>,
-  manualPrices: Record<string, number>
+  manualPrices: Record<string, number>,
+  costSettings?: Partial<PortfolioCostSettings> | null
 ): TradeCycle[] {
   const bySymbol = new Map<string, PortfolioTransaction[]>();
   for (const tx of transactions || []) {
@@ -177,12 +188,28 @@ export function groupTransactionsIntoTrades(
       const soldShares = sells.reduce((s, t) => s + Math.max(0, Number(t.shares) || 0), 0);
       const openShares = Math.max(0, boughtShares - soldShares);
 
+      const totalCommission = bucket.reduce(
+        (s, t) => s + getTransactionCommission(t, costSettings),
+        0
+      );
+      const totalSlippage = bucket.reduce(
+        (s, t) => s + getTransactionSlippage(t, costSettings),
+        0
+      );
+      const totalTradingCosts = totalCommission + totalSlippage;
+
       const investedAmount = buys.reduce(
-        (s, t) => s + Math.max(0, Number(t.shares) || 0) * Math.max(0, Number(t.price) || 0),
+        (s, t) =>
+          s +
+          Math.max(0, Number(t.shares) || 0) * Math.max(0, Number(t.price) || 0) +
+          getTransactionTotalCost(t, costSettings),
         0
       );
       const realizedAmount = sells.reduce(
-        (s, t) => s + Math.max(0, Number(t.shares) || 0) * Math.max(0, Number(t.price) || 0),
+        (s, t) =>
+          s +
+          Math.max(0, Number(t.shares) || 0) * Math.max(0, Number(t.price) || 0) -
+          getTransactionTotalCost(t, costSettings),
         0
       );
 
@@ -230,6 +257,9 @@ export function groupTransactionsIntoTrades(
         currentPrice,
         investedAmount,
         realizedAmount,
+        totalCommission,
+        totalSlippage,
+        totalTradingCosts,
         openValue,
         realizedPL,
         unrealizedPL,
