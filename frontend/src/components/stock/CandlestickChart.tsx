@@ -11,6 +11,10 @@ import {
   LineStyle,
   LineType,
   type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type LogicalRange,
   type SeriesMarker,
   type Time,
 } from "lightweight-charts";
@@ -35,6 +39,7 @@ export interface CandlestickChartHandle {
 }
 
 interface Props {
+  symbol?: string;
   series: CandleBarInput[];
   timeframe: "D" | "W";
   transactions: PortfolioTransaction[];
@@ -81,6 +86,7 @@ function formatVol(vol: number): string {
 
 export const CandlestickChart = forwardRef<CandlestickChartHandle, Props>(function CandlestickChart(
   {
+    symbol = "",
     series,
     timeframe,
     transactions,
@@ -95,6 +101,27 @@ export const CandlestickChart = forwardRef<CandlestickChartHandle, Props>(functi
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartApiRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const dma50SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const dma200SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const tslSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+
+  // Refs used to preserve user zoom/pan across live data refreshes
+  const savedLogicalRangeRef = useRef<LogicalRange | null>(null);
+  const isUpdatingDataRef = useRef(false);
+  const prevViewportRef = useRef<{
+    symbol: string;
+    firstDate: string;
+    timeframe: "D" | "W";
+    focusKey: string;
+    barCount: number;
+  } | null>(null);
+  const barByTimeRef = useRef<Map<string, AggregatedBar>>(new Map());
+  const tradesByTimeRef = useRef<Map<string, PortfolioTransaction[]>>(new Map());
+
   const [isDark, setIsDark] = useState(false);
   const [hovered, setHovered] = useState<{
     bar: AggregatedBar;
@@ -199,12 +226,15 @@ export const CandlestickChart = forwardRef<CandlestickChartHandle, Props>(functi
     return { bars: agg, tradesByTime: tMap };
   }, [series, timeframe, transactions]);
 
-  const latestBar = bars.length > 0 ? bars[bars.length - 1] : null;
-  const activeReadout = hovered ?? (latestBar ? { bar: latestBar, trades: tradesByTime.get(latestBar.time) || [] } : null);
+  const hasBars = bars.length > 0;
+  const latestBar = hasBars ? bars[bars.length - 1] : null;
+  const activeReadout =
+    hovered ?? (latestBar ? { bar: latestBar, trades: tradesByTime.get(latestBar.time) || [] } : null);
 
+  // Effect 1: Create the chart instance & series ONCE per (hasBars, isDark, height) so live ticks never destroy zoom/pan
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || bars.length === 0) return;
+    if (!el || !hasBars) return;
 
     const chart = createChart(el, {
       width: el.clientWidth,
@@ -233,7 +263,6 @@ export const CandlestickChart = forwardRef<CandlestickChartHandle, Props>(functi
       },
     });
 
-    // 1. Candlestick Series
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: "#059669",
       downColor: "#e11d48",
@@ -242,17 +271,7 @@ export const CandlestickChart = forwardRef<CandlestickChartHandle, Props>(functi
       wickUpColor: "#059669",
       wickDownColor: "#e11d48",
     });
-    candleSeries.setData(
-      bars.map((b) => ({
-        time: b.time as Time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }))
-    );
 
-    // 2. Volume Histogram (bottom 18%)
     const volSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: "volume" },
       priceScaleId: "",
@@ -262,149 +281,64 @@ export const CandlestickChart = forwardRef<CandlestickChartHandle, Props>(functi
     volSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.82, bottom: 0 },
     });
-    volSeries.setData(
-      bars.map((b) => ({
-        time: b.time as Time,
-        value: b.volume,
-        color:
-          b.close >= b.open
-            ? isDark
-              ? "rgba(16, 185, 129, 0.28)"
-              : "rgba(16, 185, 129, 0.25)"
-            : isDark
-              ? "rgba(244, 63, 94, 0.28)"
-              : "rgba(244, 63, 94, 0.25)",
-      }))
-    );
 
-    // 3. 50 DMA & 200 DMA
-    const dma50Data = bars
-      .filter((b) => b.dma_50 !== null && Number.isFinite(b.dma_50))
-      .map((b) => ({ time: b.time as Time, value: b.dma_50 as number }));
-    if (dma50Data.length > 0) {
-      const s50 = chart.addSeries(LineSeries, {
-        color: "#f59e0b",
-        lineWidth: 1,
-        priceLineVisible: false,
-        lastValueVisible: false,
-        crosshairMarkerVisible: false,
-      });
-      s50.setData(dma50Data);
-    }
+    const dma50Series = chart.addSeries(LineSeries, {
+      color: "#f59e0b",
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
 
-    const dma200Data = bars
-      .filter((b) => b.dma_200 !== null && Number.isFinite(b.dma_200))
-      .map((b) => ({ time: b.time as Time, value: b.dma_200 as number }));
-    if (dma200Data.length > 0) {
-      const s200 = chart.addSeries(LineSeries, {
-        color: "#ef4444",
-        lineWidth: 2,
-        priceLineVisible: false,
-        lastValueVisible: false,
-        crosshairMarkerVisible: false,
-      });
-      s200.setData(dma200Data);
-    }
+    const dma200Series = chart.addSeries(LineSeries, {
+      color: "#ef4444",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
 
-    // 4. Portfolio Overlays (Buy/Sell Markers + Avg Buy + 5% SL + 5% Trailing SL)
-    if (showTrades) {
-      // 5% Trailing Stop-Loss step-up line
-      const tslData = bars
-        .filter((b) => b.trailing_sl_5 !== null && Number.isFinite(b.trailing_sl_5))
-        .map((b) => ({ time: b.time as Time, value: b.trailing_sl_5 as number }));
-      if (tslData.length > 0) {
-        const sTsl = chart.addSeries(LineSeries, {
-          color: "#7c3aed",
-          lineWidth: 2,
-          lineStyle: LineStyle.Dashed,
-          lineType: LineType.WithSteps,
-          priceLineVisible: false,
-          lastValueVisible: true,
-          title: "5% Trail SL",
-        });
-        sTsl.setData(tslData);
-      }
+    const tslSeries = chart.addSeries(LineSeries, {
+      color: "#7c3aed",
+      lineWidth: 2,
+      lineStyle: LineStyle.Dashed,
+      lineType: LineType.WithSteps,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      title: "8% Trail SL",
+    });
 
-      // Horizontal Avg Buy Price Line
-      if (sharesHeld > 0 && avgBuyPrice && avgBuyPrice > 0) {
-        candleSeries.createPriceLine({
-          price: avgBuyPrice,
-          color: "#059669",
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: "Avg Buy",
-        });
-      }
-
-      // Horizontal 5% Initial Stop-Loss Line
-      if (stopLoss5Pct && stopLoss5Pct > 0) {
-        candleSeries.createPriceLine({
-          price: stopLoss5Pct,
-          color: "#ea580c",
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: "5% SL",
-        });
-      }
-
-      // Buy (IN) / Sell (OUT) Markers on candles
-      const markers: SeriesMarker<Time>[] = [];
-      for (const [barTime, txs] of tradesByTime.entries()) {
-        for (const tx of txs) {
-          const isBuy = tx.action === "Buy";
-          markers.push({
-            time: barTime as Time,
-            position: isBuy ? "belowBar" : "aboveBar",
-            color: isBuy ? "#059669" : "#e11d48",
-            shape: isBuy ? "arrowUp" : "arrowDown",
-            text: `${isBuy ? "IN" : "OUT"} ${formatCompactPrice(tx.price)}`,
-          });
-        }
-      }
-      markers.sort((a, b) => String(a.time).localeCompare(String(b.time)));
-      if (markers.length > 0) {
-        createSeriesMarkers(candleSeries, markers);
-      }
-    }
+    const markersPlugin = createSeriesMarkers(candleSeries, []);
 
     chartApiRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    volSeriesRef.current = volSeries;
+    dma50SeriesRef.current = dma50Series;
+    dma200SeriesRef.current = dma200Series;
+    tslSeriesRef.current = tslSeries;
+    markersPluginRef.current = markersPlugin;
+    priceLinesRef.current = [];
 
-    if (focusWindow && bars.length > 10) {
-      const entryIdx = bars.findIndex((b) => b.time >= focusWindow.entryDate);
-      const exitTarget = focusWindow.exitDate || bars[bars.length - 1].time;
-      const exitIdx = bars.findIndex((b) => b.time >= exitTarget);
-      if (entryIdx !== -1) {
-        const padBefore = timeframe === "W" ? 12 : 35;
-        const padAfter = timeframe === "W" ? 6 : 20;
-        const from = Math.max(0, entryIdx - padBefore);
-        const to = Math.min(
-          bars.length - 1,
-          (exitIdx !== -1 ? exitIdx : bars.length - 1) + padAfter
-        );
-        chart.timeScale().setVisibleLogicalRange({ from, to: to + 3 });
-      } else {
-        chart.timeScale().fitContent();
+    // Continuously record user's manual zoom/pan range
+    chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (!isUpdatingDataRef.current && range) {
+        savedLogicalRangeRef.current = range;
       }
-    } else {
-      chart.timeScale().fitContent();
-    }
+    });
 
-    // Crosshair hover readout
-    const barByTime = new Map(bars.map((b) => [b.time, b]));
+    // Crosshair hover readout (reads latest bars via ref so it never stales)
     chart.subscribeCrosshairMove((param) => {
       if (!param || !param.time) {
         setHovered(null);
         return;
       }
       const key = String(param.time);
-      const bar = barByTime.get(key);
+      const bar = barByTimeRef.current.get(key);
       if (!bar) {
         setHovered(null);
         return;
       }
-      setHovered({ bar, trades: tradesByTime.get(key) || [] });
+      setHovered({ bar, trades: tradesByTimeRef.current.get(key) || [] });
     });
 
     const ro = new ResizeObserver((entries) => {
@@ -417,10 +351,199 @@ export const CandlestickChart = forwardRef<CandlestickChartHandle, Props>(functi
 
     return () => {
       ro.disconnect();
+      priceLinesRef.current = [];
+      markersPluginRef.current = null;
+      tslSeriesRef.current = null;
+      dma200SeriesRef.current = null;
+      dma50SeriesRef.current = null;
+      volSeriesRef.current = null;
+      candleSeriesRef.current = null;
       chartApiRef.current = null;
       chart.remove();
     };
-  }, [bars, isDark, showTrades, avgBuyPrice, sharesHeld, stopLoss5Pct, tradesByTime, height, focusWindow, timeframe]);
+  }, [hasBars, isDark, height]);
+
+  // Effect 2: Update series data, overlays & markers IN-PLACE while preserving user zoom/pan on live ticks
+  useEffect(() => {
+    const chart = chartApiRef.current;
+    const candleSeries = candleSeriesRef.current;
+    const volSeries = volSeriesRef.current;
+    const dma50Series = dma50SeriesRef.current;
+    const dma200Series = dma200SeriesRef.current;
+    const tslSeries = tslSeriesRef.current;
+    const markersPlugin = markersPluginRef.current;
+
+    if (
+      !chart ||
+      !candleSeries ||
+      !volSeries ||
+      !dma50Series ||
+      !dma200Series ||
+      !tslSeries ||
+      !markersPlugin ||
+      bars.length === 0
+    ) {
+      return;
+    }
+
+    barByTimeRef.current = new Map(bars.map((b) => [b.time, b]));
+    tradesByTimeRef.current = tradesByTime;
+
+    const firstDate = bars[0].time;
+    const focusKey = focusWindow ? `${focusWindow.entryDate}|${focusWindow.exitDate || ""}` : "";
+    const prevVp = prevViewportRef.current;
+
+    // Only reset zoom when stock, timeframe, range window, or focusWindow actually changes (never on live price ticks!)
+    const shouldResetViewport =
+      !prevVp ||
+      prevVp.symbol !== symbol ||
+      prevVp.firstDate !== firstDate ||
+      prevVp.timeframe !== timeframe ||
+      prevVp.focusKey !== focusKey ||
+      Math.abs(bars.length - prevVp.barCount) > 2;
+
+    const rangeBeforeUpdate = shouldResetViewport
+      ? null
+      : chart.timeScale().getVisibleLogicalRange() || savedLogicalRangeRef.current;
+
+    isUpdatingDataRef.current = true;
+    try {
+      candleSeries.setData(
+        bars.map((b) => ({
+          time: b.time as Time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        }))
+      );
+
+      volSeries.setData(
+        bars.map((b) => ({
+          time: b.time as Time,
+          value: b.volume,
+          color:
+            b.close >= b.open
+              ? isDark
+                ? "rgba(16, 185, 129, 0.28)"
+                : "rgba(16, 185, 129, 0.25)"
+              : isDark
+                ? "rgba(244, 63, 94, 0.28)"
+                : "rgba(244, 63, 94, 0.25)",
+        }))
+      );
+
+      const dma50Data = bars
+        .filter((b) => b.dma_50 !== null && Number.isFinite(b.dma_50))
+        .map((b) => ({ time: b.time as Time, value: b.dma_50 as number }));
+      dma50Series.setData(dma50Data);
+
+      const dma200Data = bars
+        .filter((b) => b.dma_200 !== null && Number.isFinite(b.dma_200))
+        .map((b) => ({ time: b.time as Time, value: b.dma_200 as number }));
+      dma200Series.setData(dma200Data);
+
+      // Clear previous price lines before recreating
+      for (const pl of priceLinesRef.current) {
+        try {
+          candleSeries.removePriceLine(pl);
+        } catch {
+          // ignore
+        }
+      }
+      priceLinesRef.current = [];
+
+      // Portfolio Overlays (Buy/Sell Markers + Avg Buy + 8% SL + 8% Trailing SL)
+      if (showTrades) {
+        const tslData = bars
+          .filter((b) => b.trailing_sl_5 !== null && Number.isFinite(b.trailing_sl_5))
+          .map((b) => ({ time: b.time as Time, value: b.trailing_sl_5 as number }));
+        tslSeries.applyOptions({ visible: tslData.length > 0 });
+        tslSeries.setData(tslData);
+
+        if (sharesHeld > 0 && avgBuyPrice && avgBuyPrice > 0) {
+          priceLinesRef.current.push(
+            candleSeries.createPriceLine({
+              price: avgBuyPrice,
+              color: "#059669",
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: "Avg Buy",
+            })
+          );
+        }
+
+        if (stopLoss5Pct && stopLoss5Pct > 0) {
+          priceLinesRef.current.push(
+            candleSeries.createPriceLine({
+              price: stopLoss5Pct,
+              color: "#ea580c",
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: "8% SL",
+            })
+          );
+        }
+
+        const markers: SeriesMarker<Time>[] = [];
+        for (const [barTime, txs] of tradesByTime.entries()) {
+          for (const tx of txs) {
+            const isBuy = tx.action === "Buy";
+            markers.push({
+              time: barTime as Time,
+              position: isBuy ? "belowBar" : "aboveBar",
+              color: isBuy ? "#059669" : "#e11d48",
+              shape: isBuy ? "arrowUp" : "arrowDown",
+              text: `${isBuy ? "IN" : "OUT"} ${formatCompactPrice(tx.price)}`,
+            });
+          }
+        }
+        markers.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+        markersPlugin.setMarkers(markers);
+      } else {
+        tslSeries.applyOptions({ visible: false });
+        tslSeries.setData([]);
+        markersPlugin.setMarkers([]);
+      }
+
+      if (shouldResetViewport) {
+        if (focusWindow && bars.length > 10) {
+          const entryIdx = bars.findIndex((b) => b.time >= focusWindow.entryDate);
+          const exitTarget = focusWindow.exitDate || bars[bars.length - 1].time;
+          const exitIdx = bars.findIndex((b) => b.time >= exitTarget);
+          if (entryIdx !== -1) {
+            const padBefore = timeframe === "W" ? 12 : 35;
+            const padAfter = timeframe === "W" ? 6 : 20;
+            const from = Math.max(0, entryIdx - padBefore);
+            const to = Math.min(
+              bars.length - 1,
+              (exitIdx !== -1 ? exitIdx : bars.length - 1) + padAfter
+            );
+            chart.timeScale().setVisibleLogicalRange({ from, to: to + 3 });
+          } else {
+            chart.timeScale().fitContent();
+          }
+        } else {
+          chart.timeScale().fitContent();
+        }
+        savedLogicalRangeRef.current = chart.timeScale().getVisibleLogicalRange();
+      } else if (rangeBeforeUpdate) {
+        chart.timeScale().setVisibleLogicalRange(rangeBeforeUpdate);
+      }
+
+      prevViewportRef.current = {
+        symbol,
+        firstDate,
+        timeframe,
+        focusKey,
+        barCount: bars.length,
+      };
+    } finally {
+      isUpdatingDataRef.current = false;
+    }
+  }, [symbol, bars, isDark, showTrades, avgBuyPrice, sharesHeld, stopLoss5Pct, tradesByTime, focusWindow, timeframe, height]);
 
   if (bars.length === 0) {
     return (

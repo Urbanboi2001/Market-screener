@@ -78,8 +78,8 @@ export const SETUP_PRESETS = [
 
 export const EXIT_REASON_PRESETS = [
   "Still Holding",
-  "5% Initial SL Hit",
-  "5% Trailing SL Hit",
+  "8% Initial SL Hit",
+  "8% Trailing SL Hit",
   "Target Reached",
   "Partial Profit Booked",
   "Weakness / Early Exit",
@@ -235,7 +235,7 @@ export function groupTransactionsIntoTrades(
         unrealizedPL,
         netPL,
         returnPct,
-        defaultStopLoss5Pct: Number((avgEntryPrice * 0.95).toFixed(2)),
+        defaultStopLoss5Pct: Number((avgEntryPrice * 0.92).toFixed(2)),
         transactions: bucket,
         rsRating: quote?.rs_rating ?? null,
         industry: quote?.industry ?? null,
@@ -254,7 +254,7 @@ export function groupTransactionsIntoTrades(
 }
 
 /**
- * Computes R-Multiple for a trade using planned stop-loss (or default 5% SL below entry).
+ * Computes R-Multiple for a trade using planned stop-loss (or default 8% SL below entry).
  */
 export function computeTradeRMultiple(
   trade: TradeCycle,
@@ -496,7 +496,7 @@ export function buildAnnotatedChartSnapshot(
   ctx.fillStyle = textMuted;
   ctx.font = "500 11px system-ui, -apple-system, Segoe UI, sans-serif";
   ctx.fillText(
-    "MarketPulse NSE Trading Journal · ▲ IN (Buy) · ▼ OUT (Sell) · — 50 DMA · — 200 DMA · ┅ 5% SL & Trailing SL",
+    "MarketPulse NSE Trading Journal · ▲ IN (Buy) · ▼ OUT (Sell) · — 50 DMA · — 200 DMA · ┅ 8% SL & Trailing SL",
     16,
     headerH + chartH + 17
   );

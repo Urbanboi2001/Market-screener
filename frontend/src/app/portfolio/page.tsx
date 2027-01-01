@@ -596,7 +596,7 @@ export default function PortfolioPage() {
         (t) => t.symbol.trim().toUpperCase() === h.symbol
       );
       const ser = stockSeriesBySymbol[h.symbol] || [];
-      out[h.symbol] = computeTrailingStopMetrics(ser, txs, 5, h.currentPrice);
+      out[h.symbol] = computeTrailingStopMetrics(ser, txs, 8, h.currentPrice);
     }
     return out;
   }, [summary.holdings, portfolio.transactions, stockSeriesBySymbol]);
@@ -1102,11 +1102,12 @@ export default function PortfolioPage() {
                   <tr className="bg-[#1e3a8a] text-[9.5px] font-bold uppercase tracking-wide text-white">
                     <th className="whitespace-nowrap px-2.5 py-2">Stock</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Price</th>
+                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Ret %</th>
                     <th
                       className="whitespace-nowrap px-1.5 py-2 text-right"
-                      title="5% Trailing Stop-Loss ratcheting up from peak closing price since entry"
+                      title="8% Trailing Stop-Loss ratcheting up from peak closing price since entry"
                     >
-                      5% Trail SL
+                      8% Trail SL
                     </th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Qty</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Cur Val</th>
@@ -1115,7 +1116,6 @@ export default function PortfolioPage() {
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Real P/L</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Unreal P/L</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Net P/L</th>
-                    <th className="whitespace-nowrap px-1.5 py-2 text-right">Ret %</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Wt %</th>
                     <th className="whitespace-nowrap px-1.5 py-2 text-right">Impact</th>
                     <th className="whitespace-nowrap px-2 py-2 text-right">Action</th>
@@ -1238,6 +1238,15 @@ export default function PortfolioPage() {
                           )}
                         </td>
                         <td
+                          className={`whitespace-nowrap px-1.5 py-1.5 text-right font-bold tabular-nums ${
+                            h.totalReturnPct >= 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {formatPct(h.totalReturnPct, 1)}
+                        </td>
+                        <td
                           className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums"
                           title={
                             trailingStopBySymbol[h.symbol]
@@ -1248,7 +1257,7 @@ export default function PortfolioPage() {
                                       ? `+${trailingStopBySymbol[h.symbol]!.profitLockedPct.toFixed(1)}% profit locked`
                                       : `+${trailingStopBySymbol[h.symbol]!.bufferPct.toFixed(1)}% buffer`
                                 }`
-                              : "5% Trailing Stop-Loss"
+                              : "8% Trailing Stop-Loss"
                           }
                         >
                           {(() => {
@@ -1320,15 +1329,6 @@ export default function PortfolioPage() {
                           }`}
                         >
                           {formatSignedInr(h.netTotalPL)}
-                        </td>
-                        <td
-                          className={`whitespace-nowrap px-1.5 py-1.5 text-right font-bold tabular-nums ${
-                            h.totalReturnPct >= 0
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : "text-rose-600 dark:text-rose-400"
-                          }`}
-                        >
-                          {formatPct(h.totalReturnPct, 1)}
                         </td>
                         <td className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums text-slate-700 dark:text-slate-200">
                           {h.pctOfTotalValue.toFixed(1)}%
@@ -1402,6 +1402,9 @@ export default function PortfolioPage() {
                         </span>
                       </td>
                       <td className="px-1.5 py-2" />
+                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
+                        {formatPct(summary.totals.overallReturnPct, 1)}
+                      </td>
                       <td className="px-1.5 py-2" />
                       <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {summary.totals.totalShares.toLocaleString("en-IN")}
@@ -1423,9 +1426,6 @@ export default function PortfolioPage() {
                       </td>
                       <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
                         {formatSignedInr(summary.totals.netTotalPL)}
-                      </td>
-                      <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">
-                        {formatPct(summary.totals.overallReturnPct, 1)}
                       </td>
                       <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">100%</td>
                       <td className="whitespace-nowrap px-1.5 py-2 text-right tabular-nums">

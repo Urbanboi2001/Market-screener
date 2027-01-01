@@ -156,7 +156,7 @@ export function TradeJournalDrawer({ trade, entry, onClose, onEntryUpdated }: Pr
   // Compute trailing stop-loss series for chart overlay
   const { chartSeries, trailingStop } = useMemo(() => {
     const raw = detail?.series || [];
-    const tsl = computeTrailingStopMetrics(raw, trade.transactions, 5, trade.currentPrice);
+    const tsl = computeTrailingStopMetrics(raw, trade.transactions, 8, trade.currentPrice);
     const enriched = raw.map((bar) => ({
       ...bar,
       trailing_sl_5: tsl?.byDate.get(bar.date) ?? null,
@@ -507,7 +507,7 @@ export function TradeJournalDrawer({ trade, entry, onClose, onEntryUpdated }: Pr
 
             <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-900/60">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                5% Initial / Trail SL
+                8% Initial / Trail SL
               </div>
               <div className="mt-1 text-sm font-bold tabular-nums text-orange-600 dark:text-orange-400">
                 {formatInr(trade.defaultStopLoss5Pct)}
@@ -546,7 +546,7 @@ export function TradeJournalDrawer({ trade, entry, onClose, onEntryUpdated }: Pr
                   Entry &amp; Exit Chart
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Auto-marked with ▲ IN (Buy), ▼ OUT (Sell), 5% SL &amp; 5% Trailing SL
+                  Auto-marked with ▲ IN (Buy), ▼ OUT (Sell), 8% SL &amp; 8% Trailing SL
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -577,6 +577,7 @@ export function TradeJournalDrawer({ trade, entry, onClose, onEntryUpdated }: Pr
             ) : (
               <CandlestickChart
                 ref={chartRef}
+                symbol={trade.symbol}
                 series={chartSeries}
                 timeframe={timeframe}
                 transactions={trade.transactions}
@@ -888,7 +889,7 @@ export function TradeJournalDrawer({ trade, entry, onClose, onEntryUpdated }: Pr
                   rows={3}
                   value={exitNotes}
                   onChange={(e) => setExitNotes(e.target.value)}
-                  placeholder="e.g., Breached 5% trailing stop on heavy selling volume; respected stop without hesitation..."
+                  placeholder="e.g., Breached 8% trailing stop on heavy selling volume; respected stop without hesitation..."
                   className="w-full rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 text-xs leading-relaxed text-slate-900 outline-none focus:border-[#1e3a8a] dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-100"
                 />
               </div>

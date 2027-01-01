@@ -549,14 +549,14 @@ export interface TrailingStopResult {
 }
 
 /**
- * Computes a step-up Trailing Stop-Loss (default 5%) from entry date onwards.
+ * Computes a step-up Trailing Stop-Loss (default 8%) from entry date onwards.
  * Tracks the highest closing price reached since entry (initialized to entry price)
  * so the stop-loss only ratchets UP and never moves down on pullbacks.
  */
 export function computeTrailingStopMetrics(
   series: Array<{ date: string; close: number | null }>,
   transactions: PortfolioTransaction[],
-  trailPct = 5,
+  trailPct = 8,
   fallbackCurrentClose?: number | null
 ): TrailingStopResult | null {
   if (!transactions || transactions.length === 0) return null;

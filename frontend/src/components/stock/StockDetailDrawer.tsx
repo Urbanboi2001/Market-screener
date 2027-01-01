@@ -279,8 +279,8 @@ function CustomPriceTooltip({ active, label, payload, tradesByDate }: PriceToolt
                 </div>
                 {isBuy && (
                   <div className="mt-0.5 flex items-center justify-between text-[10px] font-semibold text-orange-700 dark:text-orange-300">
-                    <span>◆ 5% Stop-Loss</span>
-                    <span className="tabular-nums">{formatInr(tx.price * 0.95)}</span>
+                    <span>◆ 8% Stop-Loss</span>
+                    <span className="tabular-nums">{formatInr(tx.price * 0.92)}</span>
                   </div>
                 )}
                 {tx.notes && (
@@ -605,7 +605,7 @@ export function StockDetailDrawer({
     }
     const sharesHeld = Math.max(0, totalBoughtShares - totalSoldShares);
     const avgBuyPrice = totalBoughtShares > 0 ? totalBoughtAmt / totalBoughtShares : 0;
-    const stopLoss5Pct = avgBuyPrice > 0 ? avgBuyPrice * 0.95 : 0;
+    const stopLoss5Pct = avgBuyPrice > 0 ? avgBuyPrice * 0.92 : 0;
     const currentPrice = effectiveData?.summary?.close ?? avgBuyPrice;
     const slBreached = stopLoss5Pct > 0 && currentPrice <= stopLoss5Pct;
     const slBufferPct = stopLoss5Pct > 0 ? ((currentPrice - stopLoss5Pct) / stopLoss5Pct) * 100 : 0;
@@ -657,13 +657,13 @@ export function StockDetailDrawer({
     return { plottedMarkers: markers, hiddenTradesCount: hidden, tradesByDate: byDate };
   }, [effectiveData?.series, stockTransactions]);
 
-  // Compute 5% Trailing Stop-Loss step-up series from entry date onwards
+  // Compute 8% Trailing Stop-Loss step-up series from entry date onwards
   const trailingStop = useMemo(
     () =>
       computeTrailingStopMetrics(
         effectiveData?.series || [],
         stockTransactions,
-        5,
+        8,
         effectiveData?.summary?.close
       ),
     [effectiveData?.series, stockTransactions, effectiveData?.summary?.close]
@@ -699,7 +699,7 @@ export function StockDetailDrawer({
         if (m.tx.price < minVal) minVal = m.tx.price;
         if (m.tx.price > maxVal) maxVal = m.tx.price;
         if (m.tx.action === "Buy") {
-          const buySl = m.tx.price * 0.95;
+          const buySl = m.tx.price * 0.92;
           if (buySl < minVal) minVal = buySl;
         }
       }
@@ -1107,12 +1107,12 @@ export function StockDetailDrawer({
                           ▲ IN (Buy)
                         </span>
                         <span className="flex items-center gap-1 font-medium text-orange-600 dark:text-orange-400">
-                          ◆ 5% SL
+                          ◆ 8% SL
                         </span>
                         {trailingStop && (
                           <span className="flex items-center gap-1 font-medium text-violet-600 dark:text-violet-400">
                             <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-violet-600 dark:border-violet-400" />
-                            5% Trail SL
+                            8% Trail SL
                           </span>
                         )}
                         <span className="flex items-center gap-1 font-medium text-rose-600 dark:text-rose-400">
@@ -1141,6 +1141,7 @@ export function StockDetailDrawer({
 
                 {chartMode === "candles" ? (
                   <CandlestickChart
+                    symbol={symbol}
                     series={chartSeries}
                     timeframe={candleTimeframe}
                     transactions={stockTransactions}
@@ -1212,7 +1213,7 @@ export function StockDetailDrawer({
                           />
                         )}
 
-                      {/* 5% Stop-Loss horizontal reference line from entry */}
+                      {/* 8% Stop-Loss horizontal reference line from entry */}
                       {showTrades && positionInfo && positionInfo.stopLoss5Pct > 0 && (
                         <ReferenceLine
                           y={positionInfo.stopLoss5Pct}
@@ -1223,7 +1224,7 @@ export function StockDetailDrawer({
                           label={(props: { viewBox?: { x?: number; y?: number; width?: number; height?: number } }) => (
                             <RefLineTag
                               viewBox={props.viewBox}
-                              text={`5% SL ${formatInr(positionInfo.stopLoss5Pct)}`}
+                              text={`8% SL ${formatInr(positionInfo.stopLoss5Pct)}`}
                               color="#c2410c"
                               bgColor="#fff7ed"
                               borderColor="#fed7aa"
@@ -1271,12 +1272,12 @@ export function StockDetailDrawer({
                         dot={false}
                       />
 
-                      {/* 5% Trailing Stop-Loss step-up line from entry date onwards */}
+                      {/* 8% Trailing Stop-Loss step-up line from entry date onwards */}
                       {showTrades && trailingStop && (
                         <Line
                           type="stepAfter"
                           dataKey="trailing_sl_5"
-                          name="5% Trail SL"
+                          name="8% Trail SL"
                           stroke="#7c3aed"
                           strokeWidth={2}
                           strokeDasharray="6 3"
@@ -1301,7 +1302,7 @@ export function StockDetailDrawer({
                           />
                         ))}
 
-                      {/* 5% Stop-Loss diamond markers plotted 5% below each Buy entry */}
+                      {/* 8% Stop-Loss diamond markers plotted 8% below each Buy entry */}
                       {showTrades &&
                         plottedMarkers
                           .filter((m) => m.tx.action === "Buy")
@@ -1309,7 +1310,7 @@ export function StockDetailDrawer({
                             <ReferenceDot
                               key={`sl5-${m.tx.id}`}
                               x={m.chartDate}
-                              y={Number((m.tx.price * 0.95).toFixed(2))}
+                              y={Number((m.tx.price * 0.92).toFixed(2))}
                               r={5}
                               ifOverflow="extendDomain"
                               shape={(props: CustomMarkerShapeProps) => (
@@ -1342,7 +1343,7 @@ export function StockDetailDrawer({
                       </span>
                       {positionInfo.stopLoss5Pct > 0 && (
                         <span className="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400">
-                          <span>◆ 5% SL:</span>
+                          <span>◆ 8% SL:</span>
                           <strong>{formatInr(positionInfo.stopLoss5Pct)}</strong>
                           {positionInfo.sharesHeld > 0 && (
                             <span
@@ -1362,9 +1363,9 @@ export function StockDetailDrawer({
                       {trailingStop && (
                         <span
                           className="inline-flex items-center gap-1 text-violet-700 dark:text-violet-300"
-                          title={`Peak since entry: ${formatInr(trailingStop.peakSinceEntry)} · Trailing stop ratchets up 5% below peak and never drops`}
+                          title={`Peak since entry: ${formatInr(trailingStop.peakSinceEntry)} · Trailing stop ratchets up 8% below peak and never drops`}
                         >
-                          <span>↗ 5% Trail SL:</span>
+                          <span>↗ 8% Trail SL:</span>
                           <strong>{formatInr(trailingStop.currentTrailingSL)}</strong>
                           {trailingStop.isOpen && (
                             <span
