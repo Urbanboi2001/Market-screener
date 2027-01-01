@@ -9,37 +9,22 @@ import {
 import {
   fetchGrowwExecutedTrades,
   fetchGrowwHoldings,
+  fetchGrowwLiveLtp,
+  getEnvGrowwConfig,
   getGrowwTokenDayKeyIst,
   getTodayIstDate,
+  GROWW_CONFIG_KEY,
   maskSecret,
   obtainGrowwAccessToken,
   transactionFingerprint,
   type GrowwAuthMode,
   type GrowwStoredConfig,
 } from "@/lib/groww";
+import { clearGrowwMemTokenCache } from "@/lib/growwSession";
 
 export const dynamic = "force-dynamic";
 
-const GROWW_CONFIG_KEY = "marketpulse:groww:config:v1";
 const PORTFOLIO_KEY = "marketpulse:portfolio:v1";
-
-function getEnvGrowwConfig(): GrowwStoredConfig | null {
-  const accessToken = process.env.GROWW_ACCESS_TOKEN?.trim();
-  const apiKey = process.env.GROWW_API_KEY?.trim();
-  const totpSecret = process.env.GROWW_TOTP_SECRET?.trim();
-  const apiSecret = process.env.GROWW_API_SECRET?.trim();
-
-  if (apiKey && totpSecret) {
-    return { authMode: "totp", apiKey, totpSecret };
-  }
-  if (apiKey && apiSecret) {
-    return { authMode: "approval", apiKey, apiSecret };
-  }
-  if (accessToken) {
-    return { authMode: "access_token", accessToken };
-  }
-  return null;
-}
 
 function normalizePortfolio(raw: unknown): PortfolioData {
   if (!raw || typeof raw !== "object") return INITIAL_PORTFOLIO_DATA;
@@ -82,6 +67,7 @@ export async function GET() {
 
 export async function DELETE() {
   const { storage, ok } = await writeStoreKey<GrowwStoredConfig | null>(GROWW_CONFIG_KEY, null);
+  clearGrowwMemTokenCache();
   return NextResponse.json({ storage, ok, disconnected: true });
 }
 
@@ -138,15 +124,33 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "save_config") {
-      // Quick verification call against holdings endpoint
-      const holdings = await fetchGrowwHoldings(token);
-      effectiveCfg.lastSummary = `Connected (${holdings.length} Groww demat holdings found)`;
+      // Quick verification call: check Live Data LTP first (and optionally holdings count)
+      let holdingsCount = 0;
+      let liveVerified = false;
+      try {
+        const ltp = await fetchGrowwLiveLtp(["RELIANCE"], token);
+        liveVerified = Boolean(ltp.RELIANCE && ltp.RELIANCE > 0);
+      } catch {
+        // ignore if live LTP failed, try holdings below
+      }
+      try {
+        const holdings = await fetchGrowwHoldings(token);
+        holdingsCount = holdings.length;
+      } catch (err) {
+        if (!liveVerified) throw err;
+      }
+
+      effectiveCfg.lastSummary = liveVerified
+        ? `Connected for Live Prices (${holdingsCount} Groww holdings)`
+        : `Connected (${holdingsCount} Groww demat holdings found)`;
       const { storage, ok } = await writeStoreKey(GROWW_CONFIG_KEY, effectiveCfg);
+      clearGrowwMemTokenCache();
       return NextResponse.json({
         ok: true,
         storage,
         saved: ok,
-        holdingsCount: holdings.length,
+        liveVerified,
+        holdingsCount,
         authMode: effectiveCfg.authMode,
         maskedKey: maskSecret(
           effectiveCfg.authMode === "access_token"

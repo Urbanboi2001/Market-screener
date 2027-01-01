@@ -28,7 +28,10 @@ export interface HoldingSummary {
   symbol: string;
   name: string;
   currentPrice: number;
-  priceSource: "nse" | "manual" | "cost";
+  priceSource: "groww_live" | "nse" | "manual" | "cost";
+  dayChange: number | null;
+  dayChangePct: number | null;
+  dayPL: number;
   stopLoss2Pct: number | null;
   stopLossDistancePct: number | null;
   sharesHeld: number;
@@ -76,6 +79,9 @@ export interface PortfolioSummaryResult {
     netUnrealizedPL: number;
     netTotalPL: number;
     overallReturnPct: number;
+    todayPL: number;
+    todayPLPct: number | null;
+    hasLiveQuotes: boolean;
     totalCapitalAtRisk: number;
     totalPortfolioHeatPct: number;
     effectiveCapitalBase: number;
@@ -216,6 +222,14 @@ export interface LiveStockQuote {
   symbol: string;
   company_name?: string;
   close: number | null;
+  day_change?: number | null;
+  day_change_pct?: number | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  prev_close?: number | null;
+  is_live?: boolean;
+  updated_at?: string | null;
   rs_rating?: number | null;
   mansfield_rs?: number | null;
   pe_ratio?: number | null;
@@ -224,7 +238,7 @@ export interface LiveStockQuote {
 
 /**
  * Computes Portfolio Summary, Realized/Unrealized P/L, 2% Risk Stop-Loss,
- * Portfolio Impact %, and Portfolio Edge matching the attached Excel workbook formulas.
+ * Portfolio Impact %, Today's Live P/L, and Portfolio Edge matching the attached Excel workbook formulas.
  */
 export function computePortfolioSummary(
   data: PortfolioData,
@@ -246,6 +260,9 @@ export function computePortfolioSummary(
 
   // First pass: per-holding cash flows, shares, and values
   const draftHoldings: HoldingSummary[] = [];
+  let prevDayPortfolioValue = 0;
+  let hasLiveQuotes = false;
+
   for (const sym of symbolOrder) {
     const txs = bySymbol.get(sym)!;
     const latestName = txs.find((t) => t.name?.trim())?.name || liveQuotes[sym]?.company_name || sym;
@@ -275,13 +292,32 @@ export function computePortfolioSummary(
 
     const quote = liveQuotes[sym];
     let currentPrice = lastTxPrice;
-    let priceSource: "nse" | "manual" | "cost" = "cost";
+    let priceSource: "groww_live" | "nse" | "manual" | "cost" = "cost";
     if (quote?.close && quote.close > 0) {
       currentPrice = quote.close;
-      priceSource = "nse";
+      priceSource = quote.is_live ? "groww_live" : "nse";
+      if (quote.is_live) hasLiveQuotes = true;
     } else if (data.manualPrices?.[sym] && data.manualPrices[sym] > 0) {
       currentPrice = data.manualPrices[sym];
       priceSource = "manual";
+    }
+
+    const dayChange =
+      typeof quote?.day_change === "number" && Number.isFinite(quote.day_change)
+        ? quote.day_change
+        : typeof quote?.prev_close === "number" && quote.prev_close > 0 && currentPrice > 0
+          ? Number((currentPrice - quote.prev_close).toFixed(2))
+          : null;
+    const dayChangePct =
+      typeof quote?.day_change_pct === "number" && Number.isFinite(quote.day_change_pct)
+        ? quote.day_change_pct
+        : dayChange !== null && typeof quote?.prev_close === "number" && quote.prev_close > 0
+          ? Number(((dayChange / quote.prev_close) * 100).toFixed(2))
+          : null;
+    const dayPL = sharesHeld > 0 && dayChange !== null ? dayChange * sharesHeld : 0;
+    if (sharesHeld > 0 && currentPrice > 0) {
+      const prevPx = dayChange !== null ? currentPrice - dayChange : currentPrice;
+      prevDayPortfolioValue += Math.max(0, prevPx) * sharesHeld;
     }
 
     const currentValue = currentPrice * sharesHeld;
@@ -296,6 +332,9 @@ export function computePortfolioSummary(
       name: latestName,
       currentPrice,
       priceSource,
+      dayChange,
+      dayChangePct,
+      dayPL,
       stopLoss2Pct: null,
       stopLossDistancePct: null,
       sharesHeld,
@@ -329,6 +368,9 @@ export function computePortfolioSummary(
   const netTotalPL = draftHoldings.reduce((s, h) => s + h.netTotalPL, 0);
   const overallReturnPct = grandTotalInvested > 0 ? (netTotalPL / grandTotalInvested) * 100 : 0;
   const totalShares = draftHoldings.reduce((s, h) => s + h.sharesHeld, 0);
+  const todayPL = draftHoldings.reduce((s, h) => s + h.dayPL, 0);
+  const todayPLPct =
+    prevDayPortfolioValue > 0 ? (todayPL / prevDayPortfolioValue) * 100 : null;
 
   const effectiveCapitalBase =
     settings.capitalOverride && settings.capitalOverride > 0
@@ -401,6 +443,9 @@ export function computePortfolioSummary(
       netUnrealizedPL,
       netTotalPL,
       overallReturnPct,
+      todayPL,
+      todayPLPct,
+      hasLiveQuotes,
       totalCapitalAtRisk,
       totalPortfolioHeatPct,
       effectiveCapitalBase,
@@ -597,4 +642,307 @@ export function computeTrailingStopMetrics(
     byDate,
   };
 }
+
+export interface PortfolioEquityPoint {
+  date: string; // YYYY-MM-DD
+  portfolioValue: number; // Market value of open holdings
+  openCostBasis: number; // Cost basis of open holdings
+  totalBought: number; // Cumulative capital deployed
+  realizedPL: number;
+  unrealizedPL: number;
+  netPL: number;
+  returnPct: number;
+  isLivePoint?: boolean;
+}
+
+export interface IntradayCandleLite {
+  timestamp: string;
+  date: string;
+  timeLabel: string;
+  close: number;
+}
+
+export interface IntradayPortfolioPoint {
+  timestamp: string;
+  timeLabel: string;
+  portfolioValue: number;
+  openCostBasis: number;
+  dayPL: number;
+  dayPLPct: number;
+  unrealizedPL: number;
+  isLivePoint?: boolean;
+}
+
+function getTodayIstDateClient(): string {
+  const ist = new Date(Date.now() + 330 * 60 * 1000);
+  return ist.toISOString().slice(0, 10);
+}
+
+/**
+ * Replays all portfolio transactions chronologically against daily EOD stock histories
+ * and appends/updates today's point with live Groww LTP quotes when available.
+ */
+export function computePortfolioEquitySeries(
+  data: PortfolioData,
+  stockSeriesBySymbol: Record<string, Array<{ date: string; close: number | null }>>,
+  liveQuotes: Record<string, LiveStockQuote>
+): PortfolioEquityPoint[] {
+  const txs = [...(data.transactions || [])]
+    .filter((t) => t.symbol?.trim() && t.date)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (txs.length === 0) return [];
+
+  const firstTxDate = txs[0].date;
+  const todayIst = getTodayIstDateClient();
+  const hasAnyLive = Object.values(liveQuotes).some((q) => q.is_live && q.close && q.close > 0);
+
+  // Build price lookup per symbol -> date -> close
+  const priceMaps = new Map<string, Map<string, number>>();
+  const dateSet = new Set<string>();
+
+  for (const tx of txs) {
+    if (tx.date >= firstTxDate) dateSet.add(tx.date);
+  }
+
+  const allSymbols = Array.from(new Set(txs.map((t) => t.symbol.trim().toUpperCase())));
+  for (const sym of allSymbols) {
+    const map = new Map<string, number>();
+    const ser = stockSeriesBySymbol[sym] || [];
+    for (const bar of ser) {
+      if (bar.close !== null && Number.isFinite(bar.close) && bar.close > 0) {
+        map.set(bar.date, bar.close);
+        if (bar.date >= firstTxDate) {
+          dateSet.add(bar.date);
+        }
+      }
+    }
+    priceMaps.set(sym, map);
+  }
+
+  if (hasAnyLive && todayIst >= firstTxDate) {
+    dateSet.add(todayIst);
+  }
+
+  const sortedDates = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
+  if (sortedDates.length === 0) return [];
+
+  const lastDate = sortedDates[sortedDates.length - 1];
+
+  // Running state per symbol
+  const state = new Map<
+    string,
+    {
+      buyShares: number;
+      sellShares: number;
+      totalBought: number;
+      realizedAmt: number;
+      lastPrice: number;
+    }
+  >();
+
+  let txCursor = 0;
+  const points: PortfolioEquityPoint[] = [];
+
+  for (const d of sortedDates) {
+    // Apply all transactions on or before date d
+    while (txCursor < txs.length && txs[txCursor].date <= d) {
+      const tx = txs[txCursor];
+      txCursor += 1;
+      const sym = tx.symbol.trim().toUpperCase();
+      const qty = Math.max(0, Number(tx.shares) || 0);
+      const px = Math.max(0, Number(tx.price) || 0);
+      if (qty <= 0 || px <= 0) continue;
+
+      let st = state.get(sym);
+      if (!st) {
+        st = { buyShares: 0, sellShares: 0, totalBought: 0, realizedAmt: 0, lastPrice: px };
+        state.set(sym, st);
+      }
+      st.lastPrice = px;
+      if (tx.action === "Buy") {
+        st.buyShares += qty;
+        st.totalBought += qty * px;
+      } else {
+        st.sellShares += qty;
+        st.realizedAmt += qty * px;
+      }
+    }
+
+    const isFinalPoint = d === lastDate;
+    let portfolioValue = 0;
+    let openCostBasis = 0;
+    let totalBoughtAll = 0;
+    let realizedPLAll = 0;
+    let unrealizedPLAll = 0;
+    let pointIsLive = false;
+
+    for (const [sym, st] of state.entries()) {
+      const eodPx = priceMaps.get(sym)?.get(d);
+      if (eodPx !== undefined && eodPx > 0) {
+        st.lastPrice = eodPx;
+      }
+
+      let markPrice = st.lastPrice;
+      if (isFinalPoint) {
+        const liveQ = liveQuotes[sym];
+        if (liveQ?.close && liveQ.close > 0) {
+          markPrice = liveQ.close;
+          if (liveQ.is_live) pointIsLive = true;
+        } else if (data.manualPrices?.[sym] && data.manualPrices[sym] > 0) {
+          markPrice = data.manualPrices[sym];
+        }
+      }
+
+      const sharesHeld = Math.max(0, st.buyShares - st.sellShares);
+      const avgBuy = st.buyShares > 0 ? st.totalBought / st.buyShares : 0;
+      const curVal = sharesHeld * markPrice;
+      const costOpen = sharesHeld * avgBuy;
+      const rPL = st.buyShares > 0 ? st.realizedAmt - st.sellShares * avgBuy : 0;
+      const uPL = st.buyShares > 0 ? curVal - costOpen : 0;
+
+      portfolioValue += curVal;
+      openCostBasis += costOpen;
+      totalBoughtAll += st.totalBought;
+      realizedPLAll += rPL;
+      unrealizedPLAll += uPL;
+    }
+
+    const netPL = realizedPLAll + unrealizedPLAll;
+    const returnPct = totalBoughtAll > 0 ? (netPL / totalBoughtAll) * 100 : 0;
+
+    points.push({
+      date: d,
+      portfolioValue: Number(portfolioValue.toFixed(2)),
+      openCostBasis: Number(openCostBasis.toFixed(2)),
+      totalBought: Number(totalBoughtAll.toFixed(2)),
+      realizedPL: Number(realizedPLAll.toFixed(2)),
+      unrealizedPL: Number(unrealizedPLAll.toFixed(2)),
+      netPL: Number(netPL.toFixed(2)),
+      returnPct: Number(returnPct.toFixed(2)),
+      isLivePoint: pointIsLive,
+    });
+  }
+
+  return points;
+}
+
+/**
+ * Computes a real-time 1D intraday portfolio curve by aggregating 5-minute Groww candles
+ * across all open holdings, plus appending the latest live LTP tick.
+ */
+export function computeIntradayPortfolioSeries(
+  openHoldings: HoldingSummary[],
+  intradayBySymbol: Record<string, IntradayCandleLite[]>,
+  liveQuotes: Record<string, LiveStockQuote>
+): { points: IntradayPortfolioPoint[]; prevCloseTotal: number; sessionDate: string | null } {
+  const active = openHoldings.filter((h) => h.sharesHeld > 0);
+  if (active.length === 0) {
+    return { points: [], prevCloseTotal: 0, sessionDate: null };
+  }
+
+  // Determine the latest session date across available intraday series
+  let latestSessionDate: string | null = null;
+  for (const h of active) {
+    const candles = intradayBySymbol[h.symbol] || [];
+    if (candles.length > 0) {
+      const d = candles[candles.length - 1].date;
+      if (!latestSessionDate || d > latestSessionDate) {
+        latestSessionDate = d;
+      }
+    }
+  }
+
+  const timeMap = new Map<string, string>(); // timestamp -> timeLabel
+  const candleLookup = new Map<string, Map<string, number>>(); // sym -> timestamp -> close
+
+  for (const h of active) {
+    const map = new Map<string, number>();
+    const candles = (intradayBySymbol[h.symbol] || []).filter(
+      (c) => !latestSessionDate || c.date === latestSessionDate
+    );
+    for (const c of candles) {
+      map.set(c.timestamp, c.close);
+      timeMap.set(c.timestamp, c.timeLabel);
+    }
+    candleLookup.set(h.symbol, map);
+  }
+
+  const sortedTimestamps = Array.from(timeMap.keys()).sort((a, b) => a.localeCompare(b));
+  if (sortedTimestamps.length === 0) {
+    return { points: [], prevCloseTotal: 0, sessionDate: latestSessionDate };
+  }
+
+  let openCostBasis = 0;
+  let prevCloseTotal = 0;
+  const lastKnown = new Map<string, number>();
+
+  for (const h of active) {
+    const q = liveQuotes[h.symbol];
+    const prevPx =
+      q?.prev_close && q.prev_close > 0
+        ? q.prev_close
+        : h.dayChange !== null && h.currentPrice - h.dayChange > 0
+          ? h.currentPrice - h.dayChange
+          : h.currentPrice;
+    prevCloseTotal += prevPx * h.sharesHeld;
+    openCostBasis += h.avgBuyPrice * h.sharesHeld;
+    lastKnown.set(h.symbol, prevPx);
+  }
+
+  const points: IntradayPortfolioPoint[] = [];
+
+  for (const ts of sortedTimestamps) {
+    let portVal = 0;
+    for (const h of active) {
+      const px = candleLookup.get(h.symbol)?.get(ts);
+      if (px !== undefined && px > 0) {
+        lastKnown.set(h.symbol, px);
+      }
+      portVal += (lastKnown.get(h.symbol) ?? h.currentPrice) * h.sharesHeld;
+    }
+
+    const dayPL = portVal - prevCloseTotal;
+    const dayPLPct = prevCloseTotal > 0 ? (dayPL / prevCloseTotal) * 100 : 0;
+    const unrealizedPL = portVal - openCostBasis;
+
+    points.push({
+      timestamp: ts,
+      timeLabel: timeMap.get(ts) || ts.slice(11, 16),
+      portfolioValue: Number(portVal.toFixed(2)),
+      openCostBasis: Number(openCostBasis.toFixed(2)),
+      dayPL: Number(dayPL.toFixed(2)),
+      dayPLPct: Number(dayPLPct.toFixed(2)),
+      unrealizedPL: Number(unrealizedPL.toFixed(2)),
+    });
+  }
+
+  // Append a live tick if Groww live quotes give an updated portfolio value
+  const hasLive = active.some((h) => liveQuotes[h.symbol]?.is_live);
+  if (hasLive) {
+    const liveVal = active.reduce((s, h) => s + h.currentPrice * h.sharesHeld, 0);
+    const lastPt = points[points.length - 1];
+    if (!lastPt || Math.abs(liveVal - lastPt.portfolioValue) >= 0.05) {
+      const dayPL = liveVal - prevCloseTotal;
+      const dayPLPct = prevCloseTotal > 0 ? (dayPL / prevCloseTotal) * 100 : 0;
+      points.push({
+        timestamp: `${latestSessionDate || getTodayIstDateClient()}T99:99:99`,
+        timeLabel: "Live",
+        portfolioValue: Number(liveVal.toFixed(2)),
+        openCostBasis: Number(openCostBasis.toFixed(2)),
+        dayPL: Number(dayPL.toFixed(2)),
+        dayPLPct: Number(dayPLPct.toFixed(2)),
+        unrealizedPL: Number((liveVal - openCostBasis).toFixed(2)),
+        isLivePoint: true,
+      });
+    }
+  }
+
+  return {
+    points,
+    prevCloseTotal: Number(prevCloseTotal.toFixed(2)),
+    sessionDate: latestSessionDate,
+  };
+}
+
 

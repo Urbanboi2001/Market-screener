@@ -33,9 +33,16 @@ interface Props {
   onClose: () => void;
   liveQuotes: Record<string, LiveStockQuote>;
   onPortfolioUpdated: (next: PortfolioData) => void;
+  onGrowwConnected?: () => void;
 }
 
-export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }: Props) {
+export function GrowwSyncModal({
+  open,
+  onClose,
+  liveQuotes,
+  onPortfolioUpdated,
+  onGrowwConnected,
+}: Props) {
   const [activeTab, setActiveTab] = useState<"api" | "csv">("api");
 
   // Groww API connection state
@@ -144,8 +151,66 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
       setApiSecret("");
       setAccessToken("");
       await loadStatus();
+      onGrowwConnected?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Network error while syncing with Groww.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveConfigOnly = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const hasNewCreds =
+        (authMode === "access_token" && accessToken.trim().length > 0) ||
+        (authMode === "totp" && apiKey.trim().length > 0 && totpSecret.trim().length > 0) ||
+        (authMode === "approval" && apiKey.trim().length > 0 && apiSecret.trim().length > 0);
+
+      if (!hasNewCreds && !status?.configured) {
+        setErrorMsg("Enter your Groww API credentials above to save and enable live prices.");
+        setBusy(false);
+        return;
+      }
+
+      const res = await fetch("/api/groww/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_config",
+          ...(hasNewCreds
+            ? {
+                authMode,
+                apiKey: apiKey.trim() || undefined,
+                totpSecret: totpSecret.trim() || undefined,
+                apiSecret: apiSecret.trim() || undefined,
+                accessToken: accessToken.trim() || undefined,
+              }
+            : {}),
+        }),
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        setErrorMsg(json.error || `Failed to verify Groww credentials (${res.status})`);
+        return;
+      }
+
+      setSuccessMsg(
+        json.saved
+          ? "Groww API key verified & saved! Live portfolio prices and 1D intraday graphs are now active."
+          : "Groww API key verified! (Note: configure Upstash Redis or Vercel env vars to persist across cold starts.)"
+      );
+      setApiKey("");
+      setTotpSecret("");
+      setApiSecret("");
+      setAccessToken("");
+      await loadStatus();
+      onGrowwConnected?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Network error while saving Groww credentials.");
     } finally {
       setBusy(false);
     }
@@ -158,6 +223,7 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
     try {
       await fetch("/api/groww/sync", { method: "DELETE" });
       await loadStatus();
+      onGrowwConnected?.();
       setSuccessMsg("Disconnected saved Groww credentials.");
     } finally {
       setBusy(false);
@@ -488,13 +554,22 @@ export function GrowwSyncModal({ open, onClose, liveQuotes, onPortfolioUpdated }
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={onClose}
                   className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
                 >
                   Close
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveConfigOnly}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Save Key (Live Prices)
                 </button>
                 <button
                   type="submit"

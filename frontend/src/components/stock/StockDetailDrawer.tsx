@@ -315,6 +315,17 @@ export function StockDetailDrawer({
   const [inWatchlist, setInWatchlist] = useState(false);
   const [stockTransactions, setStockTransactions] = useState<PortfolioTransaction[]>([]);
   const [showTrades, setShowTrades] = useState(true);
+  const [liveGrowwQuote, setLiveGrowwQuote] = useState<{
+    symbol: string;
+    ltp: number;
+    open: number | null;
+    high: number | null;
+    low: number | null;
+    dayChangePct: number | null;
+    volume: number | null;
+    fetchedAt: string | null;
+    marketOpen: boolean;
+  } | null>(null);
 
   const currentIndex = useMemo(() => {
     if (!symbols || symbols.length <= 1) return -1;
@@ -403,6 +414,94 @@ export function StockDetailDrawer({
     };
   }, [symbol, range]);
 
+  // Overlay real-time Groww LTP + today's live candle if Groww API is configured
+  useEffect(() => {
+    let active = true;
+    const symUpper = symbol.toUpperCase();
+    setLiveGrowwQuote(null);
+
+    const fetchLive = async () => {
+      try {
+        const res = await fetch(
+          `/api/groww/live-quotes?symbols=${encodeURIComponent(symUpper)}&enrich=1`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!active || !json?.ok || !json?.quotes?.[symUpper]) return;
+        const q = json.quotes[symUpper];
+        if (typeof q.ltp === "number" && q.ltp > 0) {
+          setLiveGrowwQuote({
+            symbol: symUpper,
+            ltp: q.ltp,
+            open: q.open ?? null,
+            high: q.high ?? null,
+            low: q.low ?? null,
+            dayChangePct: q.dayChangePct ?? null,
+            volume: q.volume ?? null,
+            fetchedAt: json.fetchedAt ?? null,
+            marketOpen: Boolean(json.marketOpen),
+          });
+        }
+      } catch {
+        // silent fallback to EOD data
+      }
+    };
+
+    fetchLive();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") fetchLive();
+    }, 15_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [symbol]);
+
+  const effectiveData = useMemo<StockDetailResponse | null>(() => {
+    if (!data || data.symbol?.toUpperCase() !== symbol.toUpperCase()) return null;
+    if (!liveGrowwQuote || liveGrowwQuote.symbol !== symbol.toUpperCase()) return data;
+
+    const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+    const baseSeries = [...data.series];
+    const lastBar = baseSeries[baseSeries.length - 1];
+    const ltp = liveGrowwQuote.ltp;
+
+    if (lastBar) {
+      if (lastBar.date === todayIst) {
+        baseSeries[baseSeries.length - 1] = {
+          ...lastBar,
+          open: liveGrowwQuote.open ?? lastBar.open ?? ltp,
+          high: Math.max(liveGrowwQuote.high ?? ltp, lastBar.high ?? ltp, ltp),
+          low: Math.min(liveGrowwQuote.low ?? ltp, lastBar.low ?? ltp, ltp),
+          close: ltp,
+          volume: liveGrowwQuote.volume ?? lastBar.volume,
+        };
+      } else if (todayIst > lastBar.date) {
+        baseSeries.push({
+          ...lastBar,
+          date: todayIst,
+          open: liveGrowwQuote.open ?? ltp,
+          high: liveGrowwQuote.high ?? ltp,
+          low: liveGrowwQuote.low ?? ltp,
+          close: ltp,
+          volume: liveGrowwQuote.volume ?? null,
+        });
+      }
+    }
+
+    return {
+      ...data,
+      summary: {
+        ...data.summary,
+        close: ltp,
+        pct_change_1d: liveGrowwQuote.dayChangePct ?? data.summary.pct_change_1d,
+      },
+      series: baseSeries,
+    };
+  }, [data, liveGrowwQuote, symbol]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -466,7 +565,7 @@ export function StockDetailDrawer({
     const sharesHeld = Math.max(0, totalBoughtShares - totalSoldShares);
     const avgBuyPrice = totalBoughtShares > 0 ? totalBoughtAmt / totalBoughtShares : 0;
     const stopLoss5Pct = avgBuyPrice > 0 ? avgBuyPrice * 0.95 : 0;
-    const currentPrice = data?.summary?.close ?? avgBuyPrice;
+    const currentPrice = effectiveData?.summary?.close ?? avgBuyPrice;
     const slBreached = stopLoss5Pct > 0 && currentPrice <= stopLoss5Pct;
     const slBufferPct = stopLoss5Pct > 0 ? ((currentPrice - stopLoss5Pct) / stopLoss5Pct) * 100 : 0;
     const realizedPL = totalSoldShares > 0 ? totalSoldAmt - totalSoldShares * avgBuyPrice : 0;
@@ -486,11 +585,11 @@ export function StockDetailDrawer({
       netPL,
       returnPct,
     };
-  }, [stockTransactions, data?.summary?.close]);
+  }, [stockTransactions, effectiveData?.summary?.close]);
 
   // Map trades onto visible chart series dates
   const { plottedMarkers, hiddenTradesCount, tradesByDate } = useMemo(() => {
-    const seriesDates = (data?.series || []).map((b) => b.date);
+    const seriesDates = (effectiveData?.series || []).map((b) => b.date);
     const markers: PlottedTradeMarker[] = [];
     const byDate = new Map<string, PlottedTradeMarker[]>();
     let hidden = 0;
@@ -515,33 +614,33 @@ export function StockDetailDrawer({
     }
 
     return { plottedMarkers: markers, hiddenTradesCount: hidden, tradesByDate: byDate };
-  }, [data?.series, stockTransactions]);
+  }, [effectiveData?.series, stockTransactions]);
 
   // Compute 5% Trailing Stop-Loss step-up series from entry date onwards
   const trailingStop = useMemo(
     () =>
       computeTrailingStopMetrics(
-        data?.series || [],
+        effectiveData?.series || [],
         stockTransactions,
         5,
-        data?.summary?.close
+        effectiveData?.summary?.close
       ),
-    [data?.series, stockTransactions, data?.summary?.close]
+    [effectiveData?.series, stockTransactions, effectiveData?.summary?.close]
   );
 
   // Enrich chart series with trailing_sl_5 values when trades overlay is enabled
   const chartSeries = useMemo(() => {
-    const series = data?.series || [];
+    const series = effectiveData?.series || [];
     if (!showTrades || !trailingStop) return series;
     return series.map((bar) => ({
       ...bar,
       trailing_sl_5: trailingStop.byDate.get(bar.date) ?? null,
     }));
-  }, [data?.series, showTrades, trailingStop]);
+  }, [effectiveData?.series, showTrades, trailingStop]);
 
   // Compute padded Y-axis domain so Buy/Sell markers & pill labels never get clipped
   const yDomain = useMemo<[number, number] | ["auto", "auto"]>(() => {
-    const series = data?.series || [];
+    const series = effectiveData?.series || [];
     if (series.length === 0) return ["auto", "auto"];
 
     let minVal = Infinity;
@@ -584,10 +683,9 @@ export function StockDetailDrawer({
     const lower = Math.max(0, minVal - span * padRatio);
     const upper = maxVal + span * padRatio;
     return [Number(lower.toFixed(2)), Number(upper.toFixed(2))];
-  }, [data?.series, plottedMarkers, positionInfo, showTrades, trailingStop]);
+  }, [effectiveData?.series, plottedMarkers, positionInfo, showTrades, trailingStop]);
 
-  const currentData =
-    data && data.symbol?.toUpperCase() === symbol.toUpperCase() ? data : null;
+  const currentData = effectiveData;
   const s = currentData?.summary;
   const isWatching = currentData ? inWatchlist : false;
 
@@ -813,8 +911,18 @@ export function StockDetailDrawer({
                       {formatPct(s.pct_change_1d)}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-400">
-                    Latest EOD · {formatFullDate(currentData.latest_date)}
+                  <p className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
+                    {liveGrowwQuote && liveGrowwQuote.symbol === symbol.toUpperCase() ? (
+                      <>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                          Groww Live
+                        </span>
+                        <span>EOD base {formatFullDate(currentData.latest_date)}</span>
+                      </>
+                    ) : (
+                      <>Latest EOD · {formatFullDate(currentData.latest_date)}</>
+                    )}
                   </p>
                 </div>
 

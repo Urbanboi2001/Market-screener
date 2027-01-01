@@ -393,3 +393,465 @@ export function maskSecret(val?: string): string | null {
   return `${s.slice(0, 4)}••••${s.slice(-4)}`;
 }
 
+export const GROWW_CONFIG_KEY = "marketpulse:groww:config:v1";
+
+export function getEnvGrowwConfig(): GrowwStoredConfig | null {
+  const accessToken = process.env.GROWW_ACCESS_TOKEN?.trim();
+  const apiKey = process.env.GROWW_API_KEY?.trim();
+  const totpSecret = process.env.GROWW_TOTP_SECRET?.trim();
+  const apiSecret = process.env.GROWW_API_SECRET?.trim();
+
+  if (apiKey && totpSecret) {
+    return { authMode: "totp", apiKey, totpSecret };
+  }
+  if (apiKey && apiSecret) {
+    return { authMode: "approval", apiKey, apiSecret };
+  }
+  if (accessToken) {
+    return { authMode: "access_token", accessToken };
+  }
+  return null;
+}
+
+/**
+ * Returns IST Date parts (year, month, day, hour, minute, second, dayOfWeek 0=Sun..6=Sat).
+ */
+export function getIstParts(now = new Date()): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  dayOfWeek: number;
+  dateStr: string;
+  dateTimeStr: string;
+} {
+  const ist = new Date(now.getTime() + 330 * 60 * 1000);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth() + 1;
+  const day = ist.getUTCDate();
+  const hour = ist.getUTCHours();
+  const minute = ist.getUTCMinutes();
+  const second = ist.getUTCSeconds();
+  const dayOfWeek = ist.getUTCDay();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const dateStr = `${year}-${pad(month)}-${pad(day)}`;
+  const dateTimeStr = `${dateStr} ${pad(hour)}:${pad(minute)}:${pad(second)}`;
+  return { year, month, day, hour, minute, second, dayOfWeek, dateStr, dateTimeStr };
+}
+
+/**
+ * Checks whether NSE regular cash market is currently open (Mon-Fri 09:15 - 15:30 IST).
+ */
+export function isNseMarketOpenIst(now = new Date()): boolean {
+  const { dayOfWeek, hour, minute } = getIstParts(now);
+  if (dayOfWeek === 0 || dayOfWeek === 6) return false;
+  const mins = hour * 60 + minute;
+  return mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
+}
+
+export interface GrowwOhlcSnapshot {
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  close: number | null;
+}
+
+export interface GrowwLiveQuote {
+  symbol: string;
+  ltp: number;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  prevClose: number | null;
+  dayChange: number | null;
+  dayChangePct: number | null;
+  volume: number | null;
+  lastTradeTime: string | null;
+}
+
+export interface GrowwCandle {
+  timestamp: string; // YYYY-MM-DDTHH:mm:ss (IST)
+  date: string; // YYYY-MM-DD
+  timeLabel: string; // HH:mm
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number | null;
+}
+
+function toFiniteNum(v: unknown): number | null {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Groww's /v1/live-data/ohlc and /v1/live-data/quote often return ohlc as either a JSON object
+ * OR a Java-style string like "{open: 149.50,high: 150.50,low: 148.50,close: 149.50}".
+ */
+export function parseGrowwOhlcValue(raw: unknown): GrowwOhlcSnapshot {
+  if (!raw) return { open: null, high: null, low: null, close: null };
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    return {
+      open: toFiniteNum(obj.open),
+      high: toFiniteNum(obj.high),
+      low: toFiniteNum(obj.low),
+      close: toFiniteNum(obj.close),
+    };
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    try {
+      const normalizedJson = trimmed.replace(/([,{]\s*)([a-zA-Z_][a-zA-Z0-9_]*)(\s*:)/g, '$1"$2"$3');
+      const parsed = JSON.parse(normalizedJson) as Record<string, unknown>;
+      return {
+        open: toFiniteNum(parsed.open),
+        high: toFiniteNum(parsed.high),
+        low: toFiniteNum(parsed.low),
+        close: toFiniteNum(parsed.close),
+      };
+    } catch {
+      const grab = (key: string): number | null => {
+        const m = trimmed.match(new RegExp(`${key}\\s*[:=]\\s*(-?\\d+(?:\\.\\d+)?)`, "i"));
+        return m ? toFiniteNum(m[1]) : null;
+      };
+      return {
+        open: grab("open"),
+        high: grab("high"),
+        low: grab("low"),
+        close: grab("close"),
+      };
+    }
+  }
+  return { open: null, high: null, low: null, close: null };
+}
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
+/**
+ * Batch LTP lookup via GET /v1/live-data/ltp (up to 50 NSE CASH symbols per call).
+ */
+export async function fetchGrowwLiveLtp(
+  symbols: string[],
+  accessToken: string
+): Promise<Record<string, number>> {
+  const clean = Array.from(
+    new Set(symbols.map((s) => normalizeGrowwSymbol(s)).filter(Boolean))
+  );
+  const out: Record<string, number> = {};
+  if (clean.length === 0) return out;
+
+  for (const batch of chunkArray(clean, 50)) {
+    const exchangeSymbols = batch.map((s) => `NSE_${s}`).join(",");
+    const json = await growwGet<{
+      status?: string;
+      payload?: Record<string, unknown>;
+    }>(
+      `/v1/live-data/ltp?segment=CASH&exchange_symbols=${encodeURIComponent(exchangeSymbols)}`,
+      accessToken
+    );
+
+    const payload = json?.payload || {};
+    for (const [key, val] of Object.entries(payload)) {
+      const sym = normalizeGrowwSymbol(key.replace(/^(NSE|BSE)_/, ""));
+      const price = toFiniteNum(val);
+      if (sym && price !== null && price > 0) {
+        out[sym] = price;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Batch real-time OHLC lookup via GET /v1/live-data/ohlc (up to 50 NSE CASH symbols per call).
+ */
+export async function fetchGrowwLiveOhlc(
+  symbols: string[],
+  accessToken: string
+): Promise<Record<string, GrowwOhlcSnapshot>> {
+  const clean = Array.from(
+    new Set(symbols.map((s) => normalizeGrowwSymbol(s)).filter(Boolean))
+  );
+  const out: Record<string, GrowwOhlcSnapshot> = {};
+  if (clean.length === 0) return out;
+
+  for (const batch of chunkArray(clean, 50)) {
+    const exchangeSymbols = batch.map((s) => `NSE_${s}`).join(",");
+    const json = await growwGet<{
+      status?: string;
+      payload?: Record<string, unknown>;
+    }>(
+      `/v1/live-data/ohlc?segment=CASH&exchange_symbols=${encodeURIComponent(exchangeSymbols)}`,
+      accessToken
+    );
+
+    const payload = json?.payload || {};
+    for (const [key, val] of Object.entries(payload)) {
+      const sym = normalizeGrowwSymbol(key.replace(/^(NSE|BSE)_/, ""));
+      if (sym) {
+        out[sym] = parseGrowwOhlcValue(val);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Single-symbol full quote via GET /v1/live-data/quote (returns exact day_change & day_change_perc).
+ */
+export async function fetchGrowwSingleQuote(
+  symbol: string,
+  accessToken: string
+): Promise<GrowwLiveQuote | null> {
+  const sym = normalizeGrowwSymbol(symbol);
+  if (!sym) return null;
+
+  const json = await growwGet<{
+    status?: string;
+    payload?: Record<string, unknown>;
+  }>(
+    `/v1/live-data/quote?exchange=NSE&segment=CASH&trading_symbol=${encodeURIComponent(sym)}`,
+    accessToken
+  );
+
+  const p = json?.payload;
+  if (!p || typeof p !== "object") return null;
+
+  const ltp = toFiniteNum(p.last_price ?? p.ltp);
+  if (ltp === null || ltp <= 0) return null;
+
+  const ohlc = parseGrowwOhlcValue(p.ohlc);
+  const dayChange = toFiniteNum(p.day_change);
+  const dayChangePct = toFiniteNum(p.day_change_perc);
+  const prevClose =
+    dayChange !== null
+      ? Number((ltp - dayChange).toFixed(2))
+      : ohlc.close !== null && ohlc.close > 0
+        ? ohlc.close
+        : null;
+
+  let lastTradeTime: string | null = null;
+  const rawTime = toFiniteNum(p.last_trade_time);
+  if (rawTime !== null && rawTime > 0) {
+    const ms = rawTime > 1e12 ? rawTime : rawTime * 1000;
+    lastTradeTime = new Date(ms).toISOString();
+  }
+
+  return {
+    symbol: sym,
+    ltp,
+    open: ohlc.open,
+    high: ohlc.high,
+    low: ohlc.low,
+    prevClose,
+    dayChange,
+    dayChangePct,
+    volume: toFiniteNum(p.volume),
+    lastTradeTime,
+  };
+}
+
+/**
+ * Fetches live quotes for a list of NSE equity symbols using Groww Live Data APIs.
+ * Uses batch LTP + batch OHLC first (2 API calls for up to 50 symbols), and optionally
+ * enriches up to `enrichLimit` symbols with /v1/live-data/quote for exact day_change & volume.
+ */
+export async function fetchGrowwLiveQuotes(
+  symbols: string[],
+  accessToken: string,
+  options?: { enrichQuotesLimit?: number }
+): Promise<Record<string, GrowwLiveQuote>> {
+  const clean = Array.from(
+    new Set(symbols.map((s) => normalizeGrowwSymbol(s)).filter(Boolean))
+  );
+  if (clean.length === 0) return {};
+
+  const [ltpMap, ohlcMap] = await Promise.all([
+    fetchGrowwLiveLtp(clean, accessToken),
+    fetchGrowwLiveOhlc(clean, accessToken).catch(() => ({} as Record<string, GrowwOhlcSnapshot>)),
+  ]);
+
+  const quotes: Record<string, GrowwLiveQuote> = {};
+  for (const sym of clean) {
+    const ltp = ltpMap[sym];
+    if (!ltp || ltp <= 0) continue;
+    const ohlc = ohlcMap[sym];
+    const prevClose = ohlc?.close && ohlc.close > 0 ? ohlc.close : null;
+    const dayChange =
+      prevClose !== null && prevClose > 0 ? Number((ltp - prevClose).toFixed(2)) : null;
+    const dayChangePct =
+      prevClose !== null && prevClose > 0 && dayChange !== null
+        ? Number(((dayChange / prevClose) * 100).toFixed(2))
+        : null;
+
+    quotes[sym] = {
+      symbol: sym,
+      ltp,
+      open: ohlc?.open ?? null,
+      high: ohlc?.high ?? null,
+      low: ohlc?.low ?? null,
+      prevClose,
+      dayChange,
+      dayChangePct,
+      volume: null,
+      lastTradeTime: null,
+    };
+  }
+
+  // Enrich up to N symbols with full /v1/live-data/quote for exact exchange day_change_perc & volume
+  // Keeping concurrency small (4) respects Groww's 10 req/sec live-data rate limit.
+  const enrichLimit = options?.enrichQuotesLimit ?? 12;
+  const toEnrich = clean.slice(0, enrichLimit);
+  for (const group of chunkArray(toEnrich, 4)) {
+    const settled = await Promise.allSettled(
+      group.map((sym) => fetchGrowwSingleQuote(sym, accessToken))
+    );
+    for (const res of settled) {
+      if (res.status === "fulfilled" && res.value) {
+        quotes[res.value.symbol] = res.value;
+      }
+    }
+  }
+
+  return quotes;
+}
+
+function normalizeCandleTimestampIst(rawTs: unknown): {
+  timestamp: string;
+  date: string;
+  timeLabel: string;
+} | null {
+  if (typeof rawTs === "number" && Number.isFinite(rawTs)) {
+    const ms = rawTs > 1e12 ? rawTs : rawTs * 1000;
+    const p = getIstParts(new Date(ms));
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return {
+      timestamp: `${p.dateStr}T${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}`,
+      date: p.dateStr,
+      timeLabel: `${pad(p.hour)}:${pad(p.minute)}`,
+    };
+  }
+  if (typeof rawTs === "string") {
+    const trimmed = rawTs.trim();
+    const m = trimmed.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2})(?::(\d{2}))?/);
+    if (m) {
+      const date = m[1];
+      const hm = m[2];
+      const sec = m[3] || "00";
+      return {
+        timestamp: `${date}T${hm}:${sec}`,
+        date,
+        timeLabel: hm,
+      };
+    }
+  }
+  return null;
+}
+
+function parseGrowwCandlesArray(rawCandles: unknown): GrowwCandle[] {
+  if (!Array.isArray(rawCandles)) return [];
+  const out: GrowwCandle[] = [];
+  for (const row of rawCandles) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const ts = normalizeCandleTimestampIst(row[0]);
+    const open = toFiniteNum(row[1]);
+    const high = toFiniteNum(row[2]);
+    const low = toFiniteNum(row[3]);
+    const close = toFiniteNum(row[4]);
+    const volume = row.length >= 6 ? toFiniteNum(row[5]) : null;
+    if (!ts || open === null || high === null || low === null || close === null) continue;
+    out.push({
+      timestamp: ts.timestamp,
+      date: ts.date,
+      timeLabel: ts.timeLabel,
+      open,
+      high,
+      low,
+      close,
+      volume,
+    });
+  }
+  return out.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+}
+
+/**
+ * Fetches intraday candles for an NSE equity symbol from Groww's Historical Candle Data API
+ * (/v1/historical/candles, with fallback to /v1/historical/candle/range).
+ * Looks back `lookbackDays` calendar days and returns the latest trading session's candles
+ * so the 1D graph still works cleanly after market close or on weekends/holidays.
+ */
+export async function fetchGrowwLatestSessionCandles(
+  symbol: string,
+  accessToken: string,
+  intervalMinutes = 5,
+  lookbackDays = 5
+): Promise<{ sessionDate: string | null; candles: GrowwCandle[] }> {
+  const sym = normalizeGrowwSymbol(symbol);
+  if (!sym) return { sessionDate: null, candles: [] };
+
+  const now = new Date();
+  const endParts = getIstParts(now);
+  const startDateObj = new Date(now.getTime() - lookbackDays * 24 * 60 * 60 * 1000);
+  const startParts = getIstParts(startDateObj);
+
+  const startTime = `${startParts.dateStr} 09:00:00`;
+  const endTime = endParts.dateTimeStr;
+  const candleInterval = `${intervalMinutes}minute`;
+
+  let candles: GrowwCandle[] = [];
+
+  try {
+    const qs = new URLSearchParams({
+      exchange: "NSE",
+      segment: "CASH",
+      groww_symbol: `NSE-${sym}`,
+      start_time: startTime,
+      end_time: endTime,
+      candle_interval: candleInterval,
+    });
+    const json = await growwGet<{
+      status?: string;
+      payload?: { candles?: unknown[] };
+    }>(`/v1/historical/candles?${qs.toString()}`, accessToken);
+    candles = parseGrowwCandlesArray(json?.payload?.candles);
+  } catch {
+    // Fallback to legacy /v1/historical/candle/range endpoint
+    try {
+      const qs = new URLSearchParams({
+        exchange: "NSE",
+        segment: "CASH",
+        trading_symbol: sym,
+        start_time: startTime,
+        end_time: endTime,
+        interval_in_minutes: String(intervalMinutes),
+      });
+      const json = await growwGet<{
+        status?: string;
+        payload?: { candles?: unknown[] };
+      }>(`/v1/historical/candle/range?${qs.toString()}`, accessToken);
+      candles = parseGrowwCandlesArray(json?.payload?.candles);
+    } catch {
+      candles = [];
+    }
+  }
+
+  if (candles.length === 0) {
+    return { sessionDate: null, candles: [] };
+  }
+
+  const latestDate = candles[candles.length - 1].date;
+  const sessionCandles = candles.filter((c) => c.date === latestDate);
+  return { sessionDate: latestDate, candles: sessionCandles };
+}
+
+

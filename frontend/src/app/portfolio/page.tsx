@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ArrowDownLeft,
   ArrowUpRight,
   Briefcase,
@@ -11,6 +12,7 @@ import {
   History,
   LineChart,
   Plus,
+  Radio,
   RefreshCw,
   Trash2,
   X,
@@ -18,11 +20,14 @@ import {
 import { api } from "@/lib/api";
 import { formatInr, formatPct, getRsBadgeClass } from "@/lib/format";
 import {
+  computeIntradayPortfolioSeries,
+  computePortfolioEquitySeries,
   computePortfolioSummary,
   computeTrailingStopMetrics,
   INITIAL_PORTFOLIO_DATA,
   LS_PORTFOLIO_KEY,
   notifyPortfolioUpdated,
+  type IntradayCandleLite,
   type LiveStockQuote,
   type PortfolioData,
   type PortfolioRiskSettings,
@@ -30,10 +35,27 @@ import {
   type TransactionAction,
 } from "@/lib/portfolio";
 import { GrowwSyncModal } from "@/components/portfolio/GrowwSyncModal";
+import {
+  PortfolioPerformanceChart,
+  type PortfolioChartRange,
+} from "@/components/portfolio/PortfolioPerformanceChart";
 import { PositionSizeCalculator } from "@/components/portfolio/PositionSizeCalculator";
 import { useStockDrawer } from "@/components/stock/StockDrawerContext";
 
 type ActiveTab = "summary" | "transactions" | "sizing";
+
+interface GrowwLiveQuotePayload {
+  symbol: string;
+  ltp: number;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  prevClose: number | null;
+  dayChange: number | null;
+  dayChangePct: number | null;
+  volume: number | null;
+  lastTradeTime: string | null;
+}
 
 function formatSignedInr(val: number): string {
   if (Math.abs(val) < 0.005) return "—";
@@ -41,12 +63,41 @@ function formatSignedInr(val: number): string {
   return formatInr(val);
 }
 
+function formatIstClock(iso: string | null): string {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+  } catch {
+    return "";
+  }
+}
+
 export default function PortfolioPage() {
   const { openStock } = useStockDrawer();
 
   const [tab, setTab] = useState<ActiveTab>("summary");
   const [portfolio, setPortfolio] = useState<PortfolioData>(INITIAL_PORTFOLIO_DATA);
-  const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveStockQuote>>({});
+  const [eodQuotes, setEodQuotes] = useState<Record<string, LiveStockQuote>>({});
+  const [growwLiveQuotes, setGrowwLiveQuotes] = useState<Record<string, GrowwLiveQuotePayload>>({});
+  const [growwConfigured, setGrowwConfigured] = useState<boolean | null>(null);
+  const [growwMarketOpen, setGrowwMarketOpen] = useState(false);
+  const [growwLastUpdated, setGrowwLastUpdated] = useState<string | null>(null);
+  const [growwLiveLoading, setGrowwLiveLoading] = useState(false);
+  const [growwLiveError, setGrowwLiveError] = useState<string | null>(null);
+  const [autoRefreshLive, setAutoRefreshLive] = useState(true);
+
+  const [chartRange, setChartRange] = useState<PortfolioChartRange>("ALL");
+  const [intradayBySymbol, setIntradayBySymbol] = useState<Record<string, IntradayCandleLite[]>>({});
+  const [intradaySessionDate, setIntradaySessionDate] = useState<string | null>(null);
+  const [intradayLoading, setIntradayLoading] = useState(false);
+  const [intradayError, setIntradayError] = useState<string | null>(null);
+
   const [stockSeriesBySymbol, setStockSeriesBySymbol] = useState<
     Record<string, Array<{ date: string; close: number | null }>>
   >({});
@@ -93,7 +144,7 @@ export default function PortfolioPage() {
         api.getLiveQuotesMap().catch(() => ({})),
       ]);
 
-      setLiveQuotes(quotesMap);
+      setEodQuotes(quotesMap);
 
       if (portRes && portRes.portfolio) {
         const mode = (portRes.storage || "none") as "cloud" | "local" | "none";
@@ -117,12 +168,161 @@ export default function PortfolioPage() {
     loadAll();
   }, [loadAll]);
 
+  // All unique portfolio symbols (open positions listed first so quote enrichment prioritizes them)
+  const { allPortfolioSymbols, openPortfolioSymbols } = useMemo(() => {
+    const netQty = new Map<string, number>();
+    for (const tx of portfolio.transactions || []) {
+      const sym = tx.symbol.trim().toUpperCase();
+      if (!sym) continue;
+      const prev = netQty.get(sym) || 0;
+      netQty.set(sym, tx.action === "Buy" ? prev + (Number(tx.shares) || 0) : prev - (Number(tx.shares) || 0));
+    }
+    const open: string[] = [];
+    const closed: string[] = [];
+    for (const [sym, qty] of netQty.entries()) {
+      if (qty > 0) open.push(sym);
+      else closed.push(sym);
+    }
+    return {
+      openPortfolioSymbols: open,
+      allPortfolioSymbols: [...open, ...closed],
+    };
+  }, [portfolio.transactions]);
+
+  const allSymbolsKey = allPortfolioSymbols.join(",");
+  const openSymbolsKey = openPortfolioSymbols.join(",");
+
+  const liveFetchInFlightRef = useRef(false);
+
+  const fetchGrowwLivePrices = useCallback(
+    async (forceRefresh = false) => {
+      if (!allSymbolsKey || liveFetchInFlightRef.current) return;
+      liveFetchInFlightRef.current = true;
+      setGrowwLiveLoading(true);
+      try {
+        const qs = new URLSearchParams({
+          symbols: allSymbolsKey,
+          enrich: String(Math.min(12, Math.max(openPortfolioSymbols.length, 4))),
+        });
+        if (forceRefresh) qs.set("refresh", "1");
+
+        const res = await fetch(`/api/groww/live-quotes?${qs.toString()}`, { cache: "no-store" });
+        const json = await res.json();
+
+        setGrowwConfigured(Boolean(json.configured));
+        setGrowwMarketOpen(Boolean(json.marketOpen));
+
+        if (json.ok && json.quotes) {
+          setGrowwLiveQuotes(json.quotes as Record<string, GrowwLiveQuotePayload>);
+          setGrowwLastUpdated(json.fetchedAt || new Date().toISOString());
+          setGrowwLiveError(null);
+        } else if (json.configured) {
+          if (json.quotes && Object.keys(json.quotes).length > 0) {
+            setGrowwLiveQuotes(json.quotes as Record<string, GrowwLiveQuotePayload>);
+          }
+          setGrowwLiveError(json.error || "Unable to fetch live Groww prices.");
+        } else {
+          setGrowwLiveQuotes({});
+          setGrowwLiveError(null);
+        }
+      } catch (err) {
+        setGrowwLiveError(err instanceof Error ? err.message : "Network error fetching Groww live prices.");
+      } finally {
+        liveFetchInFlightRef.current = false;
+        setGrowwLiveLoading(false);
+      }
+    },
+    [allSymbolsKey, openPortfolioSymbols.length]
+  );
+
+  // Initial live fetch once portfolio symbols are loaded
+  useEffect(() => {
+    if (!allSymbolsKey) return;
+    fetchGrowwLivePrices(false);
+  }, [allSymbolsKey, fetchGrowwLivePrices]);
+
+  // Auto-poll every 15s when Groww is configured, auto-refresh is on, and tab is visible
+  useEffect(() => {
+    if (!autoRefreshLive || !growwConfigured || !allSymbolsKey) return;
+    // Poll every 15s during NSE market hours, or pause polling when market is closed
+    if (!growwMarketOpen) return;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchGrowwLivePrices(false);
+      }
+    }, 15_000);
+
+    return () => window.clearInterval(timer);
+  }, [autoRefreshLive, growwConfigured, growwMarketOpen, allSymbolsKey, fetchGrowwLivePrices]);
+
+  // Fetch 5-minute intraday candles when user selects the 1D graph
+  const fetchIntradayCandles = useCallback(
+    async (forceRefresh = false) => {
+      if (!openSymbolsKey) return;
+      setIntradayLoading(true);
+      setIntradayError(null);
+      try {
+        const qs = new URLSearchParams({ symbols: openSymbolsKey, interval: "5" });
+        if (forceRefresh) qs.set("refresh", "1");
+        const res = await fetch(`/api/groww/intraday?${qs.toString()}`, { cache: "no-store" });
+        const json = await res.json();
+        setGrowwConfigured(Boolean(json.configured));
+        if (json.ok && json.series) {
+          setIntradayBySymbol(json.series as Record<string, IntradayCandleLite[]>);
+          setIntradaySessionDate(json.sessionDate || null);
+        } else if (json.configured) {
+          setIntradayError(json.error || "Unable to fetch intraday candles from Groww.");
+        }
+      } catch (err) {
+        setIntradayError(err instanceof Error ? err.message : "Failed to load intraday candles.");
+      } finally {
+        setIntradayLoading(false);
+      }
+    },
+    [openSymbolsKey]
+  );
+
+  useEffect(() => {
+    if (chartRange !== "1D" || !openSymbolsKey || growwConfigured === false) return;
+    fetchIntradayCandles(false);
+    if (!autoRefreshLive || !growwMarketOpen) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchIntradayCandles(false);
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [chartRange, openSymbolsKey, growwConfigured, autoRefreshLive, growwMarketOpen, fetchIntradayCandles]);
+
+  // Merge static EOD quotes (RS rating, industry, PE, company name) with Groww Live LTP overlay
+  const liveQuotes = useMemo<Record<string, LiveStockQuote>>(() => {
+    const merged: Record<string, LiveStockQuote> = { ...eodQuotes };
+    for (const [sym, gq] of Object.entries(growwLiveQuotes)) {
+      const base = merged[sym];
+      merged[sym] = {
+        ...(base || { symbol: sym }),
+        symbol: sym,
+        close: gq.ltp,
+        open: gq.open,
+        high: gq.high,
+        low: gq.low,
+        prev_close: gq.prevClose ?? base?.close ?? null,
+        day_change: gq.dayChange,
+        day_change_pct: gq.dayChangePct,
+        is_live: true,
+        updated_at: gq.lastTradeTime || growwLastUpdated,
+      };
+    }
+    return merged;
+  }, [eodQuotes, growwLiveQuotes, growwLastUpdated]);
+
   const summary = useMemo(
     () => computePortfolioSummary(portfolio, liveQuotes),
     [portfolio, liveQuotes]
   );
 
-  // Fetch 1Y daily price history once per portfolio symbol so we can compute exact Peak & 5% Trailing SL
+  // Fetch 1Y daily price history once per portfolio symbol so we can compute Peak, 5% Trailing SL & Equity Curve
   useEffect(() => {
     const symbols = Array.from(
       new Set((portfolio.transactions || []).map((t) => t.symbol.trim().toUpperCase()).filter(Boolean))
@@ -155,6 +355,16 @@ export default function PortfolioPage() {
       cancelled = true;
     };
   }, [portfolio.transactions, stockSeriesBySymbol]);
+
+  const equitySeries = useMemo(
+    () => computePortfolioEquitySeries(portfolio, stockSeriesBySymbol, liveQuotes),
+    [portfolio, stockSeriesBySymbol, liveQuotes]
+  );
+
+  const intradayCurve = useMemo(
+    () => computeIntradayPortfolioSeries(summary.holdings, intradayBySymbol, liveQuotes),
+    [summary.holdings, intradayBySymbol, liveQuotes]
+  );
 
   const trailingStopBySymbol = useMemo(() => {
     const out: Record<string, TrailingStopResult | null> = {};
@@ -364,20 +574,82 @@ export default function PortfolioPage() {
                 Browser only
               </span>
             )}
+            {growwConfigured === true && summary.totals.hasLiveQuotes && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800"
+                title={
+                  growwMarketOpen
+                    ? "Live LTP via Groww API · Auto-refreshes every 15s during NSE market hours"
+                    : "Last traded price via Groww API (NSE market currently closed)"
+                }
+              >
+                <span className="relative flex h-2 w-2">
+                  {growwMarketOpen && autoRefreshLive && (
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  )}
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                </span>
+                Groww Live{growwLastUpdated ? ` · ${formatIstClock(growwLastUpdated)} IST` : ""}
+              </span>
+            )}
+            {growwConfigured === false && (
+              <button
+                type="button"
+                onClick={() => setGrowwModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#1e3a8a] ring-1 ring-blue-200 transition hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800"
+              >
+                <Radio className="h-3 w-3" />
+                Connect Groww API for Live Prices
+              </button>
+            )}
           </div>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Consolidated multi-asset performance, realized &amp; unrealized P/L, transaction monitor &amp; position sizing calculator
+            Consolidated multi-asset performance, real-time Groww LTP visibility, realized &amp; unrealized P/L &amp; position sizing
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {growwConfigured === true && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAutoRefreshLive((v) => !v)}
+                title={
+                  autoRefreshLive
+                    ? "Auto-refresh every 15s during market hours (click to pause)"
+                    : "Auto-refresh paused (click to resume)"
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                  autoRefreshLive
+                    ? "border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300"
+                    : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400"
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" />
+                {autoRefreshLive ? "Auto 15s" : "Paused"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  fetchGrowwLivePrices(true);
+                  if (chartRange === "1D") fetchIntradayCandles(true);
+                }}
+                disabled={growwLiveLoading}
+                title="Fetch latest live prices from Groww now"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${growwLiveLoading ? "animate-spin" : ""}`} />
+                Refresh Live
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setGrowwModalOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 shadow-sm transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Sync Groww
+            {growwConfigured ? "Groww API" : "Connect Groww"}
           </button>
           <button
             type="button"
@@ -389,6 +661,30 @@ export default function PortfolioPage() {
           </button>
         </div>
       </div>
+
+      {growwLiveError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <span>
+            <strong>Groww Live Feed:</strong> {growwLiveError} (showing latest EOD prices)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fetchGrowwLivePrices(true)}
+              className="rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-300 hover:bg-amber-100 dark:bg-slate-900 dark:text-amber-300 dark:ring-amber-800"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setGrowwModalOpen(true)}
+              className="rounded-md bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800"
+            >
+              Update Key
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
@@ -420,13 +716,32 @@ export default function PortfolioPage() {
           {/* Top 6 KPI Cards (exact match to Excel Portfolio Summary rows 3-5) */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Total Portfolio Value
+              <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                <span>Total Portfolio Value</span>
+                {summary.totals.hasLiveQuotes && (
+                  <span className="rounded bg-emerald-100 px-1 py-0.5 text-[8.5px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                    LIVE
+                  </span>
+                )}
               </div>
               <div className="mt-1.5 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
                 {formatInr(summary.totals.totalPortfolioValue)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-400">Current Market Value</div>
+              {summary.totals.hasLiveQuotes && summary.totals.todayPLPct !== null ? (
+                <div
+                  className={`mt-1 text-[11px] font-semibold tabular-nums ${
+                    summary.totals.todayPL >= 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-rose-600 dark:text-rose-400"
+                  }`}
+                >
+                  1D: {summary.totals.todayPL >= 0 ? "+" : "-"}
+                  {formatInr(Math.abs(summary.totals.todayPL))} (
+                  {formatPct(summary.totals.todayPLPct)})
+                </div>
+              ) : (
+                <div className="mt-1 text-[11px] text-slate-400">Current Market Value</div>
+              )}
             </div>
 
             <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -507,6 +822,25 @@ export default function PortfolioPage() {
               <div className="mt-1 text-[11px] text-slate-400">Risk-Adjusted Edge</div>
             </div>
           </div>
+
+          {/* Portfolio Equity Curve & Live 1D Intraday Graph */}
+          {summary.holdings.length > 0 && (
+            <PortfolioPerformanceChart
+              equitySeries={equitySeries}
+              intradaySeries={intradayCurve.points}
+              intradayPrevClose={intradayCurve.prevCloseTotal}
+              intradaySessionDate={intradaySessionDate || intradayCurve.sessionDate}
+              intradayLoading={intradayLoading}
+              intradayError={intradayError}
+              growwConfigured={growwConfigured}
+              hasLiveQuotes={summary.totals.hasLiveQuotes}
+              marketOpen={growwMarketOpen}
+              activeRange={chartRange}
+              onRangeChange={setChartRange}
+              onRefreshIntraday={() => fetchIntradayCandles(true)}
+              onOpenGrowwModal={() => setGrowwModalOpen(true)}
+            />
+          )}
 
           {/* Holdings Summary Table (compact single-line view fitting on screen) */}
           <div className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -605,8 +939,37 @@ export default function PortfolioPage() {
                             </a>
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-1.5 py-1.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
-                          {formatInr(h.currentPrice)}
+                        <td
+                          className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums"
+                          title={
+                            h.priceSource === "groww_live"
+                              ? `Live LTP via Groww API${
+                                  h.dayChange !== null
+                                    ? ` · Today ${h.dayChange >= 0 ? "+" : ""}${h.dayChange.toFixed(2)}`
+                                    : ""
+                                }`
+                              : h.priceSource === "nse"
+                                ? "Latest NSE EOD close"
+                                : "Manual / cost price"
+                          }
+                        >
+                          <div className="inline-flex items-center justify-end gap-1 font-semibold text-slate-900 dark:text-white">
+                            {h.priceSource === "groww_live" && (
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            )}
+                            <span>{formatInr(h.currentPrice)}</span>
+                          </div>
+                          {h.dayChangePct !== null && (
+                            <div
+                              className={`text-[9.5px] font-semibold ${
+                                h.dayChangePct >= 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {formatPct(h.dayChangePct, 2)}
+                            </div>
+                          )}
                         </td>
                         <td
                           className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums"
@@ -1259,6 +1622,10 @@ export default function PortfolioPage() {
         onPortfolioUpdated={(next) => {
           setPortfolio(next);
           saveLocalBackup(next);
+        }}
+        onGrowwConnected={() => {
+          fetchGrowwLivePrices(true);
+          if (chartRange === "1D") fetchIntradayCandles(true);
         }}
       />
     </div>
