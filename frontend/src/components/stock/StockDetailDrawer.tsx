@@ -321,6 +321,7 @@ export function StockDetailDrawer({
     open: number | null;
     high: number | null;
     low: number | null;
+    prevClose: number | null;
     dayChangePct: number | null;
     volume: number | null;
     fetchedAt: string | null;
@@ -414,48 +415,82 @@ export function StockDetailDrawer({
     };
   }, [symbol, range]);
 
-  // Overlay real-time Groww LTP + today's live candle if Groww API is configured
+  // Overlay real-time Groww LTP + today's live candle every 1 second if Groww API is configured
   useEffect(() => {
     let active = true;
+    let timerId: number | null = null;
     const symUpper = symbol.toUpperCase();
     setLiveGrowwQuote(null);
 
-    const fetchLive = async () => {
+    const fetchLive = async (mode: "full" | "ltp") => {
       try {
         const res = await fetch(
-          `/api/groww/live-quotes?symbols=${encodeURIComponent(symUpper)}&enrich=1`,
+          `/api/groww/live-quotes?symbols=${encodeURIComponent(symUpper)}&mode=${mode}&enrich=1`,
           { cache: "no-store" }
         );
-        if (!res.ok) return;
+        if (!res.ok) return false;
         const json = await res.json();
-        if (!active || !json?.ok || !json?.quotes?.[symUpper]) return;
-        const q = json.quotes[symUpper];
-        if (typeof q.ltp === "number" && q.ltp > 0) {
-          setLiveGrowwQuote({
-            symbol: symUpper,
-            ltp: q.ltp,
-            open: q.open ?? null,
-            high: q.high ?? null,
-            low: q.low ?? null,
-            dayChangePct: q.dayChangePct ?? null,
-            volume: q.volume ?? null,
-            fetchedAt: json.fetchedAt ?? null,
-            marketOpen: Boolean(json.marketOpen),
+        if (!active || !json?.configured) return false;
+        const q = json?.quotes?.[symUpper];
+        if (q && typeof q.ltp === "number" && q.ltp > 0) {
+          setLiveGrowwQuote((prev) => {
+            const prevClose = q.prevClose ?? (prev?.symbol === symUpper ? prev.prevClose : null);
+            const dayChangePct =
+              q.dayChangePct ??
+              (prevClose && prevClose > 0
+                ? Number((((q.ltp - prevClose) / prevClose) * 100).toFixed(2))
+                : prev?.symbol === symUpper
+                  ? prev.dayChangePct
+                  : null);
+            return {
+              symbol: symUpper,
+              ltp: q.ltp,
+              open: q.open ?? (prev?.symbol === symUpper ? prev.open : null),
+              high:
+                q.high ??
+                (prev?.symbol === symUpper && prev.high !== null
+                  ? Math.max(prev.high, q.ltp)
+                  : null),
+              low:
+                q.low ??
+                (prev?.symbol === symUpper && prev.low !== null
+                  ? Math.min(prev.low, q.ltp)
+                  : null),
+              prevClose,
+              dayChangePct,
+              volume: q.volume ?? (prev?.symbol === symUpper ? prev.volume : null),
+              fetchedAt: json.fetchedAt ?? null,
+              marketOpen: Boolean(json.marketOpen),
+            };
           });
         }
+        return Boolean(json.marketOpen);
       } catch {
-        // silent fallback to EOD data
+        return false;
       }
     };
 
-    fetchLive();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") fetchLive();
-    }, 15_000);
+    const startLoop = async () => {
+      const marketOpen = await fetchLive("full");
+      if (!active) return;
+      const delayMs = marketOpen ? 1000 : 5000;
+      const tick = async () => {
+        if (!active) return;
+        if (document.visibilityState === "visible") {
+          await fetchLive("ltp");
+        }
+        if (active) {
+          timerId = window.setTimeout(tick, delayMs);
+        }
+      };
+      timerId = window.setTimeout(tick, delayMs);
+    };
+
+    startLoop();
 
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, [symbol]);
 

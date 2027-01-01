@@ -537,8 +537,28 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+function buildExchangeSymbolsParam(batch: string[], exchange: "NSE" | "BSE" = "NSE"): string {
+  // Keep commas literal (matching Groww cURL docs: exchange_symbols=NSE_RELIANCE,BSE_SENSEX)
+  // while encoding any special characters inside individual tickers (e.g. M&M -> NSE_M%26M).
+  return batch.map((s) => encodeURIComponent(`${exchange}_${s}`)).join(",");
+}
+
+function extractLtpNumber(val: unknown): number | null {
+  if (typeof val === "number" || typeof val === "string") {
+    const n = toFiniteNum(val);
+    return n !== null && n > 0 ? n : null;
+  }
+  if (val && typeof val === "object") {
+    const obj = val as Record<string, unknown>;
+    const n = toFiniteNum(obj.ltp ?? obj.last_price ?? obj.close);
+    return n !== null && n > 0 ? n : null;
+  }
+  return null;
+}
+
 /**
  * Batch LTP lookup via GET /v1/live-data/ltp (up to 50 NSE CASH symbols per call).
+ * Uses 1 API call per 50 symbols — ideal for 1-second real-time portfolio polling.
  */
 export async function fetchGrowwLiveLtp(
   symbols: string[],
@@ -550,22 +570,43 @@ export async function fetchGrowwLiveLtp(
   const out: Record<string, number> = {};
   if (clean.length === 0) return out;
 
-  for (const batch of chunkArray(clean, 50)) {
-    const exchangeSymbols = batch.map((s) => `NSE_${s}`).join(",");
+  const fetchBatch = async (batch: string[]): Promise<Record<string, number>> => {
+    const exchangeSymbols = buildExchangeSymbolsParam(batch, "NSE");
     const json = await growwGet<{
       status?: string;
       payload?: Record<string, unknown>;
     }>(
-      `/v1/live-data/ltp?segment=CASH&exchange_symbols=${encodeURIComponent(exchangeSymbols)}`,
+      `/v1/live-data/ltp?segment=CASH&exchange_symbols=${exchangeSymbols}`,
       accessToken
     );
 
+    const parsed: Record<string, number> = {};
     const payload = json?.payload || {};
     for (const [key, val] of Object.entries(payload)) {
-      const sym = normalizeGrowwSymbol(key.replace(/^(NSE|BSE)_/, ""));
-      const price = toFiniteNum(val);
-      if (sym && price !== null && price > 0) {
-        out[sym] = price;
+      const sym = normalizeGrowwSymbol(key.replace(/^(NSE|BSE)[_:-]/i, ""));
+      const price = extractLtpNumber(val);
+      if (sym && price !== null) {
+        parsed[sym] = price;
+      }
+    }
+    return parsed;
+  };
+
+  for (const batch of chunkArray(clean, 50)) {
+    try {
+      const res = await fetchBatch(batch);
+      Object.assign(out, res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      // Re-throw auth/rate-limit errors immediately; only isolate bad symbols on 400/404/422
+      if (msg.includes("(401)") || msg.includes("(403)") || msg.includes("(429)") || batch.length === 1) {
+        throw err;
+      }
+      for (const group of chunkArray(batch, 4)) {
+        const settled = await Promise.allSettled(group.map((sym) => fetchBatch([sym])));
+        for (const r of settled) {
+          if (r.status === "fulfilled") Object.assign(out, r.value);
+        }
       }
     }
   }
@@ -586,18 +627,18 @@ export async function fetchGrowwLiveOhlc(
   if (clean.length === 0) return out;
 
   for (const batch of chunkArray(clean, 50)) {
-    const exchangeSymbols = batch.map((s) => `NSE_${s}`).join(",");
+    const exchangeSymbols = buildExchangeSymbolsParam(batch, "NSE");
     const json = await growwGet<{
       status?: string;
       payload?: Record<string, unknown>;
     }>(
-      `/v1/live-data/ohlc?segment=CASH&exchange_symbols=${encodeURIComponent(exchangeSymbols)}`,
+      `/v1/live-data/ohlc?segment=CASH&exchange_symbols=${exchangeSymbols}`,
       accessToken
     );
 
     const payload = json?.payload || {};
     for (const [key, val] of Object.entries(payload)) {
-      const sym = normalizeGrowwSymbol(key.replace(/^(NSE|BSE)_/, ""));
+      const sym = normalizeGrowwSymbol(key.replace(/^(NSE|BSE)[_:-]/i, ""));
       if (sym) {
         out[sym] = parseGrowwOhlcValue(val);
       }

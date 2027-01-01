@@ -90,13 +90,27 @@ export default function PortfolioPage() {
   const [growwLastUpdated, setGrowwLastUpdated] = useState<string | null>(null);
   const [growwLiveLoading, setGrowwLiveLoading] = useState(false);
   const [growwLiveError, setGrowwLiveError] = useState<string | null>(null);
-  const [autoRefreshLive, setAutoRefreshLive] = useState(true);
+  const [pollSpeed, setPollSpeed] = useState<"1s" | "3s" | "paused">("1s");
+  const [priceFlashBySymbol, setPriceFlashBySymbol] = useState<Record<string, "up" | "down">>({});
+  const [portfolioValueFlash, setPortfolioValueFlash] = useState<"up" | "down" | null>(null);
 
   const [chartRange, setChartRange] = useState<PortfolioChartRange>("ALL");
   const [intradayBySymbol, setIntradayBySymbol] = useState<Record<string, IntradayCandleLite[]>>({});
   const [intradaySessionDate, setIntradaySessionDate] = useState<string | null>(null);
   const [intradayLoading, setIntradayLoading] = useState(false);
   const [intradayError, setIntradayError] = useState<string | null>(null);
+  const [liveTickPoints, setLiveTickPoints] = useState<
+    Array<{
+      timestamp: string;
+      timeLabel: string;
+      portfolioValue: number;
+      openCostBasis: number;
+      dayPL: number;
+      dayPLPct: number;
+      unrealizedPL: number;
+      isLivePoint?: boolean;
+    }>
+  >([]);
 
   const [stockSeriesBySymbol, setStockSeriesBySymbol] = useState<
     Record<string, Array<{ date: string; close: number | null }>>
@@ -193,18 +207,25 @@ export default function PortfolioPage() {
   const openSymbolsKey = openPortfolioSymbols.join(",");
 
   const liveFetchInFlightRef = useRef(false);
+  const lastFullFetchAtRef = useRef(0);
+  const prevTickPriceBySymRef = useRef<Record<string, number>>({});
+  const prevPortfolioValueRef = useRef<number | null>(null);
+  const flashClearTimerRef = useRef<number | null>(null);
+  const portfolioFlashTimerRef = useRef<number | null>(null);
 
   const fetchGrowwLivePrices = useCallback(
-    async (forceRefresh = false) => {
+    async (opts?: { forceRefresh?: boolean; mode?: "ltp" | "full"; silent?: boolean }) => {
       if (!allSymbolsKey || liveFetchInFlightRef.current) return;
       liveFetchInFlightRef.current = true;
-      setGrowwLiveLoading(true);
+      const mode = opts?.mode || "full";
+      if (!opts?.silent) setGrowwLiveLoading(true);
       try {
         const qs = new URLSearchParams({
           symbols: allSymbolsKey,
+          mode,
           enrich: String(Math.min(12, Math.max(openPortfolioSymbols.length, 4))),
         });
-        if (forceRefresh) qs.set("refresh", "1");
+        if (opts?.forceRefresh) qs.set("refresh", "1");
 
         const res = await fetch(`/api/groww/live-quotes?${qs.toString()}`, { cache: "no-store" });
         const json = await res.json();
@@ -213,12 +234,89 @@ export default function PortfolioPage() {
         setGrowwMarketOpen(Boolean(json.marketOpen));
 
         if (json.ok && json.quotes) {
-          setGrowwLiveQuotes(json.quotes as Record<string, GrowwLiveQuotePayload>);
-          setGrowwLastUpdated(json.fetchedAt || new Date().toISOString());
-          setGrowwLiveError(null);
+          const incoming = json.quotes as Record<string, GrowwLiveQuotePayload>;
+          const matchedCount = Object.keys(incoming).length;
+
+          if (mode === "full") {
+            lastFullFetchAtRef.current = Date.now();
+          }
+
+          if (matchedCount === 0 && allPortfolioSymbols.length > 0) {
+            setGrowwLiveError(
+              "Groww connected, but returned 0 live prices for your portfolio symbols. Verify your Groww Live Data subscription is active."
+            );
+          } else {
+            // Detect per-symbol tick direction for visual flash feedback
+            const newFlashes: Record<string, "up" | "down"> = {};
+            for (const [sym, q] of Object.entries(incoming)) {
+              const prevPx = prevTickPriceBySymRef.current[sym];
+              if (typeof prevPx === "number" && prevPx > 0 && q.ltp !== prevPx) {
+                newFlashes[sym] = q.ltp > prevPx ? "up" : "down";
+              }
+              prevTickPriceBySymRef.current[sym] = q.ltp;
+            }
+            if (Object.keys(newFlashes).length > 0) {
+              setPriceFlashBySymbol(newFlashes);
+              if (flashClearTimerRef.current) window.clearTimeout(flashClearTimerRef.current);
+              flashClearTimerRef.current = window.setTimeout(() => {
+                setPriceFlashBySymbol({});
+              }, 650);
+            }
+
+            // Merge incoming LTP ticks onto existing client state so prevClose/OHLC survive Vercel cold starts
+            setGrowwLiveQuotes((prev) => {
+              const next: Record<string, GrowwLiveQuotePayload> = { ...prev };
+              for (const [sym, q] of Object.entries(incoming)) {
+                const existing = prev[sym];
+                const prevClose = q.prevClose ?? existing?.prevClose ?? null;
+                const dayChange =
+                  q.dayChange !== null
+                    ? q.dayChange
+                    : prevClose !== null && prevClose > 0
+                      ? Number((q.ltp - prevClose).toFixed(2))
+                      : existing?.dayChange ?? null;
+                const dayChangePct =
+                  q.dayChangePct !== null
+                    ? q.dayChangePct
+                    : prevClose !== null && prevClose > 0 && dayChange !== null
+                      ? Number(((dayChange / prevClose) * 100).toFixed(2))
+                      : existing?.dayChangePct ?? null;
+
+                next[sym] = {
+                  symbol: sym,
+                  ltp: q.ltp,
+                  open: q.open ?? existing?.open ?? null,
+                  high:
+                    q.high !== null
+                      ? q.high
+                      : existing?.high !== null && existing?.high !== undefined
+                        ? Math.max(existing.high, q.ltp)
+                        : null,
+                  low:
+                    q.low !== null
+                      ? q.low
+                      : existing?.low !== null && existing?.low !== undefined
+                        ? Math.min(existing.low, q.ltp)
+                        : null,
+                  prevClose,
+                  dayChange,
+                  dayChangePct,
+                  volume: q.volume ?? existing?.volume ?? null,
+                  lastTradeTime: q.lastTradeTime || json.fetchedAt || new Date().toISOString(),
+                };
+              }
+              return next;
+            });
+
+            setGrowwLastUpdated(json.fetchedAt || new Date().toISOString());
+            setGrowwLiveError(null);
+          }
         } else if (json.configured) {
           if (json.quotes && Object.keys(json.quotes).length > 0) {
-            setGrowwLiveQuotes(json.quotes as Record<string, GrowwLiveQuotePayload>);
+            setGrowwLiveQuotes((prev) => ({
+              ...prev,
+              ...(json.quotes as Record<string, GrowwLiveQuotePayload>),
+            }));
           }
           setGrowwLiveError(json.error || "Unable to fetch live Groww prices.");
         } else {
@@ -229,32 +327,69 @@ export default function PortfolioPage() {
         setGrowwLiveError(err instanceof Error ? err.message : "Network error fetching Groww live prices.");
       } finally {
         liveFetchInFlightRef.current = false;
-        setGrowwLiveLoading(false);
+        if (!opts?.silent) setGrowwLiveLoading(false);
       }
     },
-    [allSymbolsKey, openPortfolioSymbols.length]
+    [allSymbolsKey, allPortfolioSymbols.length, openPortfolioSymbols.length]
   );
 
-  // Initial live fetch once portfolio symbols are loaded
+  // Initial full quote fetch once portfolio symbols are loaded
   useEffect(() => {
     if (!allSymbolsKey) return;
-    fetchGrowwLivePrices(false);
+    fetchGrowwLivePrices({ mode: "full", forceRefresh: false });
   }, [allSymbolsKey, fetchGrowwLivePrices]);
 
-  // Auto-poll every 15s when Groww is configured, auto-refresh is on, and tab is visible
+  // Real-time 1-second sequential LTP tick loop (1 single batch Groww API call per tick = 60 req/min, well under 300/min limit)
   useEffect(() => {
-    if (!autoRefreshLive || !growwConfigured || !allSymbolsKey) return;
-    // Poll every 15s during NSE market hours, or pause polling when market is closed
-    if (!growwMarketOpen) return;
+    if (pollSpeed === "paused" || !growwConfigured || !allSymbolsKey) return;
 
-    const timer = window.setInterval(() => {
+    let cancelled = false;
+    let timerId: number | null = null;
+    const baseDelayMs = pollSpeed === "1s" ? 1000 : 3000;
+    // During regular market hours tick at exact 1s/3s; outside market hours slow gently to 5s to save quota
+    const effectiveDelayMs = growwMarketOpen ? baseDelayMs : Math.max(baseDelayMs, 5000);
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timerId = window.setTimeout(runTick, effectiveDelayMs);
+    };
+
+    const runTick = async () => {
+      if (cancelled) return;
       if (document.visibilityState === "visible") {
-        fetchGrowwLivePrices(false);
+        const needsFullRefresh = Date.now() - lastFullFetchAtRef.current > 60_000;
+        await fetchGrowwLivePrices({
+          mode: needsFullRefresh ? "full" : "ltp",
+          silent: true,
+        });
       }
-    }, 15_000);
+      scheduleNext();
+    };
 
-    return () => window.clearInterval(timer);
-  }, [autoRefreshLive, growwConfigured, growwMarketOpen, allSymbolsKey, fetchGrowwLivePrices]);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && !cancelled) {
+        if (timerId !== null) window.clearTimeout(timerId);
+        runTick();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [pollSpeed, growwConfigured, growwMarketOpen, allSymbolsKey, fetchGrowwLivePrices]);
+
+  // Cleanup flash timers on unmount
+  useEffect(() => {
+    return () => {
+      if (flashClearTimerRef.current) window.clearTimeout(flashClearTimerRef.current);
+      if (portfolioFlashTimerRef.current) window.clearTimeout(portfolioFlashTimerRef.current);
+    };
+  }, []);
 
   // Fetch 5-minute intraday candles when user selects the 1D graph
   const fetchIntradayCandles = useCallback(
@@ -286,20 +421,34 @@ export default function PortfolioPage() {
   useEffect(() => {
     if (chartRange !== "1D" || !openSymbolsKey || growwConfigured === false) return;
     fetchIntradayCandles(false);
-    if (!autoRefreshLive || !growwMarketOpen) return;
+    if (pollSpeed === "paused" || !growwMarketOpen) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         fetchIntradayCandles(false);
       }
     }, 60_000);
     return () => window.clearInterval(timer);
-  }, [chartRange, openSymbolsKey, growwConfigured, autoRefreshLive, growwMarketOpen, fetchIntradayCandles]);
+  }, [chartRange, openSymbolsKey, growwConfigured, pollSpeed, growwMarketOpen, fetchIntradayCandles]);
 
   // Merge static EOD quotes (RS rating, industry, PE, company name) with Groww Live LTP overlay
   const liveQuotes = useMemo<Record<string, LiveStockQuote>>(() => {
     const merged: Record<string, LiveStockQuote> = { ...eodQuotes };
     for (const [sym, gq] of Object.entries(growwLiveQuotes)) {
       const base = merged[sym];
+      const prevClose = gq.prevClose ?? base?.close ?? null;
+      const dayChange =
+        gq.dayChange !== null
+          ? gq.dayChange
+          : prevClose !== null && prevClose > 0
+            ? Number((gq.ltp - prevClose).toFixed(2))
+            : null;
+      const dayChangePct =
+        gq.dayChangePct !== null
+          ? gq.dayChangePct
+          : prevClose !== null && prevClose > 0 && dayChange !== null
+            ? Number(((dayChange / prevClose) * 100).toFixed(2))
+            : null;
+
       merged[sym] = {
         ...(base || { symbol: sym }),
         symbol: sym,
@@ -307,9 +456,9 @@ export default function PortfolioPage() {
         open: gq.open,
         high: gq.high,
         low: gq.low,
-        prev_close: gq.prevClose ?? base?.close ?? null,
-        day_change: gq.dayChange,
-        day_change_pct: gq.dayChangePct,
+        prev_close: prevClose,
+        day_change: dayChange,
+        day_change_pct: dayChangePct,
         is_live: true,
         updated_at: gq.lastTradeTime || growwLastUpdated,
       };
@@ -321,6 +470,52 @@ export default function PortfolioPage() {
     () => computePortfolioSummary(portfolio, liveQuotes),
     [portfolio, liveQuotes]
   );
+
+  // Flash Total Portfolio Value & append real-time 1s tick point for the 1D graph
+  useEffect(() => {
+    if (!summary.totals.hasLiveQuotes || !growwLastUpdated) return;
+    const curVal = Number(summary.totals.totalPortfolioValue.toFixed(2));
+    const prevVal = prevPortfolioValueRef.current;
+    if (prevVal !== null && Math.abs(curVal - prevVal) >= 0.01) {
+      setPortfolioValueFlash(curVal > prevVal ? "up" : "down");
+      if (portfolioFlashTimerRef.current) window.clearTimeout(portfolioFlashTimerRef.current);
+      portfolioFlashTimerRef.current = window.setTimeout(() => {
+        setPortfolioValueFlash(null);
+      }, 650);
+    }
+    prevPortfolioValueRef.current = curVal;
+
+    const openCost = summary.holdings.reduce(
+      (s, h) => s + (h.sharesHeld > 0 ? h.sharesHeld * h.avgBuyPrice : 0),
+      0
+    );
+    const istClock = formatIstClock(growwLastUpdated) || "Live";
+    setLiveTickPoints((prev) => {
+      const pt = {
+        timestamp: growwLastUpdated,
+        timeLabel: istClock,
+        portfolioValue: curVal,
+        openCostBasis: Number(openCost.toFixed(2)),
+        dayPL: Number(summary.totals.todayPL.toFixed(2)),
+        dayPLPct: Number((summary.totals.todayPLPct ?? 0).toFixed(2)),
+        unrealizedPL: Number(summary.totals.netUnrealizedPL.toFixed(2)),
+        isLivePoint: true,
+      };
+      const last = prev[prev.length - 1];
+      if (last && last.timeLabel === pt.timeLabel) {
+        return [...prev.slice(0, -1), pt];
+      }
+      return [...prev.slice(-299), pt];
+    });
+  }, [
+    summary.totals.hasLiveQuotes,
+    summary.totals.totalPortfolioValue,
+    summary.totals.todayPL,
+    summary.totals.todayPLPct,
+    summary.totals.netUnrealizedPL,
+    summary.holdings,
+    growwLastUpdated,
+  ]);
 
   // Fetch 1Y daily price history once per portfolio symbol so we can compute Peak, 5% Trailing SL & Equity Curve
   useEffect(() => {
@@ -361,10 +556,27 @@ export default function PortfolioPage() {
     [portfolio, stockSeriesBySymbol, liveQuotes]
   );
 
-  const intradayCurve = useMemo(
-    () => computeIntradayPortfolioSeries(summary.holdings, intradayBySymbol, liveQuotes),
-    [summary.holdings, intradayBySymbol, liveQuotes]
-  );
+  const intradayCurve = useMemo(() => {
+    const base = computeIntradayPortfolioSeries(summary.holdings, intradayBySymbol, liveQuotes);
+    if (base.points.length > 0) return base;
+    // Fallback to live second-by-second ticks when 5m historical candles aren't available yet
+    if (liveTickPoints.length > 0) {
+      const prevCloseTotal = summary.totals.totalPortfolioValue - summary.totals.todayPL;
+      return {
+        points: liveTickPoints,
+        prevCloseTotal: Number(prevCloseTotal.toFixed(2)),
+        sessionDate: new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10),
+      };
+    }
+    return base;
+  }, [
+    summary.holdings,
+    summary.totals.totalPortfolioValue,
+    summary.totals.todayPL,
+    intradayBySymbol,
+    liveQuotes,
+    liveTickPoints,
+  ]);
 
   const trailingStopBySymbol = useMemo(() => {
     const out: Record<string, TrailingStopResult | null> = {};
@@ -579,17 +791,19 @@ export default function PortfolioPage() {
                 className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800"
                 title={
                   growwMarketOpen
-                    ? "Live LTP via Groww API · Auto-refreshes every 15s during NSE market hours"
-                    : "Last traded price via Groww API (NSE market currently closed)"
+                    ? `Real-time Groww LTP · Updating every ${pollSpeed === "1s" ? "1 second" : pollSpeed === "3s" ? "3 seconds" : "manual"}`
+                    : "Last traded price via Groww API (NSE regular market closed; polling every 5s)"
                 }
               >
                 <span className="relative flex h-2 w-2">
-                  {growwMarketOpen && autoRefreshLive && (
+                  {pollSpeed !== "paused" && (
                     <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
                   )}
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
                 </span>
-                Groww Live{growwLastUpdated ? ` · ${formatIstClock(growwLastUpdated)} IST` : ""}
+                <span className="tabular-nums">
+                  Groww Live{growwLastUpdated ? ` · ${formatIstClock(growwLastUpdated)} IST` : ""}
+                </span>
               </span>
             )}
             {growwConfigured === false && (
@@ -613,29 +827,29 @@ export default function PortfolioPage() {
             <>
               <button
                 type="button"
-                onClick={() => setAutoRefreshLive((v) => !v)}
-                title={
-                  autoRefreshLive
-                    ? "Auto-refresh every 15s during market hours (click to pause)"
-                    : "Auto-refresh paused (click to resume)"
+                onClick={() =>
+                  setPollSpeed((prev) =>
+                    prev === "1s" ? "3s" : prev === "3s" ? "paused" : "1s"
+                  )
                 }
+                title="Cycle live update speed: Live 1s → Live 3s → Paused"
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
-                  autoRefreshLive
+                  pollSpeed !== "paused"
                     ? "border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300"
                     : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400"
                 }`}
               >
                 <Activity className="h-3.5 w-3.5" />
-                {autoRefreshLive ? "Auto 15s" : "Paused"}
+                {pollSpeed === "1s" ? "Live 1s" : pollSpeed === "3s" ? "Live 3s" : "Paused"}
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  fetchGrowwLivePrices(true);
+                  fetchGrowwLivePrices({ mode: "full", forceRefresh: true });
                   if (chartRange === "1D") fetchIntradayCandles(true);
                 }}
                 disabled={growwLiveLoading}
-                title="Fetch latest live prices from Groww now"
+                title="Force full quote refresh from Groww now"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${growwLiveLoading ? "animate-spin" : ""}`} />
@@ -670,7 +884,7 @@ export default function PortfolioPage() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => fetchGrowwLivePrices(true)}
+              onClick={() => fetchGrowwLivePrices({ mode: "full", forceRefresh: true })}
               className="rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-300 hover:bg-amber-100 dark:bg-slate-900 dark:text-amber-300 dark:ring-amber-800"
             >
               Retry
@@ -715,7 +929,15 @@ export default function PortfolioPage() {
         <div className="space-y-6">
           {/* Top 6 KPI Cards (exact match to Excel Portfolio Summary rows 3-5) */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-            <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div
+              className={`rounded-xl border p-4 shadow-sm transition-colors duration-300 ${
+                portfolioValueFlash === "up"
+                  ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/30"
+                  : portfolioValueFlash === "down"
+                    ? "border-rose-300 bg-rose-50/70 dark:border-rose-700 dark:bg-rose-950/30"
+                    : "border-slate-200/90 bg-white dark:border-slate-800 dark:bg-slate-900"
+              }`}
+            >
               <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 <span>Total Portfolio Value</span>
                 {summary.totals.hasLiveQuotes && (
@@ -940,7 +1162,13 @@ export default function PortfolioPage() {
                           </div>
                         </td>
                         <td
-                          className="whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums"
+                          className={`whitespace-nowrap px-1.5 py-1.5 text-right tabular-nums transition-colors duration-300 ${
+                            priceFlashBySymbol[h.symbol] === "up"
+                              ? "bg-emerald-50/90 dark:bg-emerald-950/50"
+                              : priceFlashBySymbol[h.symbol] === "down"
+                                ? "bg-rose-50/90 dark:bg-rose-950/50"
+                                : ""
+                          }`}
                           title={
                             h.priceSource === "groww_live"
                               ? `Live LTP via Groww API${
@@ -953,7 +1181,15 @@ export default function PortfolioPage() {
                                 : "Manual / cost price"
                           }
                         >
-                          <div className="inline-flex items-center justify-end gap-1 font-semibold text-slate-900 dark:text-white">
+                          <div
+                            className={`inline-flex items-center justify-end gap-1 font-semibold transition-colors duration-300 ${
+                              priceFlashBySymbol[h.symbol] === "up"
+                                ? "text-emerald-700 dark:text-emerald-300"
+                                : priceFlashBySymbol[h.symbol] === "down"
+                                  ? "text-rose-700 dark:text-rose-300"
+                                  : "text-slate-900 dark:text-white"
+                            }`}
+                          >
                             {h.priceSource === "groww_live" && (
                               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                             )}
@@ -1624,7 +1860,7 @@ export default function PortfolioPage() {
           saveLocalBackup(next);
         }}
         onGrowwConnected={() => {
-          fetchGrowwLivePrices(true);
+          fetchGrowwLivePrices({ mode: "full", forceRefresh: true });
           if (chartRange === "1D") fetchIntradayCandles(true);
         }}
       />
