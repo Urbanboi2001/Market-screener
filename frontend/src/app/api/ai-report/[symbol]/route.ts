@@ -9,7 +9,11 @@ import {
   type ReportIndexMap,
   type StockContextPayload,
 } from "@/lib/aiReport";
-import { generateInstitutionalReport, isGeminiConfigured } from "@/lib/geminiAnalyzer";
+import {
+  formatFriendlyGeminiError,
+  generateInstitutionalReport,
+  isGeminiConfigured,
+} from "@/lib/geminiAnalyzer";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // Vercel Fluid Compute supports up to 300s on Hobby & Pro
@@ -134,8 +138,7 @@ export async function POST(
           storage: saved.storage,
         });
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : "Failed to generate institutional report.";
+        const message = formatFriendlyGeminiError(err);
         send({ type: "error", message });
       } finally {
         try {

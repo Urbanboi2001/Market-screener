@@ -29,7 +29,20 @@ import {
 } from "@/lib/screenerDocs";
 
 export const DEFAULT_EXTRACT_MODEL = "gemini-3.5-flash-lite";
-export const DEFAULT_SYNTHESIS_MODEL = "gemini-3.8-flash";
+export const DEFAULT_SYNTHESIS_MODEL = "gemini-helium";
+
+const EXTRACT_FALLBACK_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+  "gemini-helium",
+];
+
+const SYNTHESIS_FALLBACK_MODELS = [
+  "gemini-helium",
+  "gemini-3.6-flash",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+];
 
 export function isGeminiConfigured(): boolean {
   return Boolean((process.env.GEMINI_API_KEY || "").trim());
@@ -43,6 +56,96 @@ export function getConfiguredModels(): { extract: string; synthesis: string } {
 }
 
 export type ProgressCallback = (step: number, total: number, label: string, detail?: string) => void;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function uniqueModels(primary: string, fallbacks: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of [primary, ...fallbacks]) {
+    const clean = m.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function extractRawErrorText(err: unknown): string {
+  if (err instanceof Error) return err.message || String(err);
+  if (typeof err === "string") return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+function isRetryableOrFallbackModelError(err: unknown): boolean {
+  const msg = extractRawErrorText(err).toLowerCase();
+  return (
+    msg.includes("503") ||
+    msg.includes("unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded") ||
+    msg.includes("429") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("rate limit") ||
+    msg.includes("quota") ||
+    msg.includes("500") ||
+    msg.includes("internal") ||
+    msg.includes("404") ||
+    msg.includes("not_found") ||
+    msg.includes("not found")
+  );
+}
+
+function isAuthError(err: unknown): boolean {
+  const msg = extractRawErrorText(err).toLowerCase();
+  return (
+    msg.includes("api_key_invalid") ||
+    msg.includes("api key not valid") ||
+    msg.includes("invalid api key") ||
+    msg.includes("unauthenticated") ||
+    msg.includes("401")
+  );
+}
+
+export function formatFriendlyGeminiError(err: unknown): string {
+  const raw = extractRawErrorText(err);
+  let parsedMessage = raw;
+  let parsedCode: number | undefined;
+
+  try {
+    const jsonStart = raw.indexOf("{");
+    if (jsonStart !== -1) {
+      const obj = JSON.parse(raw.slice(jsonStart)) as {
+        error?: { code?: number; message?: string; status?: string };
+      };
+      if (obj?.error?.message) {
+        parsedMessage = obj.error.message;
+        parsedCode = obj.error.code;
+      }
+    }
+  } catch {
+    // Keep raw string
+  }
+
+  const lower = parsedMessage.toLowerCase();
+  if (isAuthError(err)) {
+    return "Your GEMINI_API_KEY was rejected by Google AI Studio. Double-check the key in Vercel Environment Variables and redeploy.";
+  }
+  if (parsedCode === 503 || lower.includes("high demand") || lower.includes("unavailable")) {
+    return "Google Gemini servers are temporarily experiencing a high-demand spike across all fallback models. Please click Retry Analysis in 15–30 seconds.";
+  }
+  if (parsedCode === 429 || lower.includes("quota") || lower.includes("resource_exhausted")) {
+    return "Gemini API rate limit or daily free-tier quota reached. Wait ~60 seconds and click Retry Analysis (or link billing/credits in Google AI Studio for Tier 1 limits).";
+  }
+  return parsedMessage;
+}
 
 function buildFinancialContextBlock(
   symbol: string,
@@ -132,6 +235,7 @@ async function runStage1Extraction(
   extractedDocs: ExtractedDocument[]
 ): Promise<{
   dossierText: string;
+  modelUsed?: string;
   inputTokens?: number;
   outputTokens?: number;
 }> {
@@ -181,20 +285,39 @@ Here are the primary filings:`,
     }
   }
 
-  const response = await ai.models.generateContent({
-    model: extractModel,
-    contents: [{ role: "user", parts }],
-    config: {
-      temperature: 0.15,
-      maxOutputTokens: 8192,
-    },
-  });
+  const candidateModels = uniqueModels(extractModel, EXTRACT_FALLBACK_MODELS);
+  let lastErr: unknown = null;
 
-  return {
-    dossierText: (response.text || "").trim(),
-    inputTokens: response.usageMetadata?.promptTokenCount,
-    outputTokens: response.usageMetadata?.candidatesTokenCount,
-  };
+  for (const model of candidateModels) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: [{ role: "user", parts }],
+          config: {
+            temperature: 0.15,
+            maxOutputTokens: 8192,
+          },
+        });
+        return {
+          dossierText: (response.text || "").trim(),
+          modelUsed: model,
+          inputTokens: response.usageMetadata?.promptTokenCount,
+          outputTokens: response.usageMetadata?.candidatesTokenCount,
+        };
+      } catch (err) {
+        lastErr = err;
+        if (isAuthError(err) || !isRetryableOrFallbackModelError(err)) {
+          throw err;
+        }
+        if (attempt === 1) {
+          await sleep(2000);
+        }
+      }
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error("Stage 1 filing extraction failed.");
 }
 
 function extractJsonObject(rawText: string): Record<string, unknown> {
@@ -388,6 +511,7 @@ export async function generateInstitutionalReport(params: {
   );
 
   let stage1Dossier = "";
+  let actualExtractModel = models.extract;
   let extractInputTokens: number | undefined;
   let extractOutputTokens: number | undefined;
 
@@ -395,6 +519,7 @@ export async function generateInstitutionalReport(params: {
     try {
       const stage1 = await runStage1Extraction(ai, models.extract, symbol, companyName, extractedDocs);
       stage1Dossier = stage1.dossierText;
+      if (stage1.modelUsed) actualExtractModel = stage1.modelUsed;
       extractInputTokens = stage1.inputTokens;
       extractOutputTokens = stage1.outputTokens;
     } catch (err) {
@@ -505,44 +630,94 @@ ${
     : `\n=== NOTE ON FILINGS ===\nDirect PDF transcripts were not available for extraction; rely closely on the Screener financials above and use Google Search to verify recent earnings concall highlights, investor presentation takeaways, capex announcements, and sector developments for ${companyName} (${symbol} NSE).`
 }`;
 
-  let synthesisResponse;
+  const synthesisCandidates = uniqueModels(models.synthesis, SYNTHESIS_FALLBACK_MODELS);
+  let synthesisResponse: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+  let actualSynthesisModel = models.synthesis;
   let searchGrounded = false;
+  let useSearchThisRun = enableSearch;
+  let lastSynthesisErr: unknown = null;
 
-  if (enableSearch) {
-    try {
-      synthesisResponse = await ai.models.generateContent({
-        model: models.synthesis,
-        contents: synthesisPrompt,
-        config: {
-          temperature: 0.2,
-          maxOutputTokens: 12_000,
-          tools: [{ googleSearch: {} }],
-        },
-      });
-      searchGrounded = true;
-    } catch (err) {
-      // Automatically fall back without Google Search (e.g. Free Tier API key where Search Grounding is unavailable)
-      console.warn("Google Search grounding unavailable, falling back to non-grounded synthesis:", err);
-      synthesisResponse = await ai.models.generateContent({
-        model: models.synthesis,
-        contents: synthesisPrompt,
-        config: {
-          temperature: 0.2,
-          maxOutputTokens: 12_000,
-          responseMimeType: "application/json",
-        },
-      });
+  for (let mIdx = 0; mIdx < synthesisCandidates.length; mIdx++) {
+    const candidateModel = synthesisCandidates[mIdx];
+    if (mIdx > 0) {
+      emit(
+        4,
+        5,
+        "Synthesizing institutional report",
+        `Primary model busy — automatically switching to ${candidateModel}...`
+      );
     }
-  } else {
-    synthesisResponse = await ai.models.generateContent({
-      model: models.synthesis,
-      contents: synthesisPrompt,
-      config: {
-        temperature: 0.2,
-        maxOutputTokens: 12_000,
-        responseMimeType: "application/json",
-      },
-    });
+
+    let succeeded = false;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        if (useSearchThisRun) {
+          try {
+            synthesisResponse = await ai.models.generateContent({
+              model: candidateModel,
+              contents: synthesisPrompt,
+              config: {
+                temperature: 0.2,
+                maxOutputTokens: 12_000,
+                tools: [{ googleSearch: {} }],
+              },
+            });
+            searchGrounded = true;
+            actualSynthesisModel = candidateModel;
+            succeeded = true;
+            break;
+          } catch (searchErr) {
+            // If it's a 503/429 overload error, bubble up to retry / switch model
+            if (isAuthError(searchErr) || isRetryableOrFallbackModelError(searchErr)) {
+              throw searchErr;
+            }
+            // Otherwise Google Search tool isn't enabled on this key (e.g. Free Tier) — disable search and retry cleanly
+            console.warn(
+              "Google Search grounding unavailable on this API key; continuing without Search tool:",
+              searchErr
+            );
+            useSearchThisRun = false;
+          }
+        }
+
+        synthesisResponse = await ai.models.generateContent({
+          model: candidateModel,
+          contents: synthesisPrompt,
+          config: {
+            temperature: 0.2,
+            maxOutputTokens: 12_000,
+            responseMimeType: "application/json",
+          },
+        });
+        searchGrounded = false;
+        actualSynthesisModel = candidateModel;
+        succeeded = true;
+        break;
+      } catch (err) {
+        lastSynthesisErr = err;
+        if (isAuthError(err)) {
+          throw new Error(formatFriendlyGeminiError(err));
+        }
+        if (!isRetryableOrFallbackModelError(err)) {
+          throw new Error(formatFriendlyGeminiError(err));
+        }
+        if (attempt === 1) {
+          emit(
+            4,
+            5,
+            "Synthesizing institutional report",
+            `${candidateModel} experiencing high demand — retrying shortly...`
+          );
+          await sleep(2500);
+        }
+      }
+    }
+
+    if (succeeded) break;
+  }
+
+  if (!synthesisResponse) {
+    throw new Error(formatFriendlyGeminiError(lastSynthesisErr));
   }
 
   const rawOutput = synthesisResponse.text || "";
@@ -613,7 +788,10 @@ ${
       params.stockContext?.latestQuarter ||
       null,
     generatedAt: new Date().toISOString(),
-    modelsUsed: models,
+    modelsUsed: {
+      extract: actualExtractModel,
+      synthesis: actualSynthesisModel,
+    },
     convictionTag,
     headline: String(parsed.headline || "").trim(),
     kpis: sanitizeKpis(parsed.kpis),
