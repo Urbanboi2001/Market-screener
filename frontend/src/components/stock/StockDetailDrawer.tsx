@@ -23,15 +23,34 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   LineChart as LineIcon,
+  Loader2,
+  Sparkles,
   Star,
   TrendingDown,
   TrendingUp,
   X,
 } from "lucide-react";
+import { AiReportModal } from "@/components/stock/AiReportModal";
 import { CandlestickChart } from "@/components/stock/CandlestickChart";
 import { MomentumIndicatorCharts } from "@/components/stock/MomentumIndicatorCharts";
 import { QuarterlyFundamentalsChart } from "@/components/stock/QuarterlyFundamentalsChart";
+import type {
+  InstitutionalReport,
+  ReportIndexEntry,
+  StockContextPayload,
+} from "@/lib/aiReport";
+import {
+  fetchCompanyReport,
+  fetchReportIndex,
+  getActiveAnalysisJob,
+  getCachedReportIndex,
+  getCachedReportLocal,
+  runCompanyAnalysis,
+  subscribeAiReportState,
+  type ActiveAnalysisJob,
+} from "@/lib/aiReportClient";
 import { api, IS_STATIC_MODE } from "@/lib/api";
 import { computeLivePointTechnicals } from "@/lib/indicators";
 import {
@@ -335,6 +354,11 @@ export function StockDetailDrawer({
     fetchedAt: string | null;
     marketOpen: boolean;
   } | null>(null);
+  const [aiIndexEntry, setAiIndexEntry] = useState<ReportIndexEntry | null>(null);
+  const [aiReport, setAiReport] = useState<InstitutionalReport | null>(null);
+  const [aiJob, setAiJob] = useState<ActiveAnalysisJob | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
 
   const currentIndex = useMemo(() => {
     if (!symbols || symbols.length <= 1) return -1;
@@ -568,6 +592,7 @@ export function StockDetailDrawer({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (reportModalOpen) return;
       if (e.key === "Escape") {
         onClose();
         return;
@@ -594,7 +619,127 @@ export function StockDetailDrawer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, canNavigate, hasPrev, hasNext, goPrev, goNext]);
+  }, [onClose, canNavigate, hasPrev, hasNext, goPrev, goNext, reportModalOpen]);
+
+  // Sync AI report status (cached index entry, in-memory report, and any running job) for current symbol
+  useEffect(() => {
+    const sym = symbol.trim().toUpperCase();
+    let cancelled = false;
+
+    const syncLocalState = () => {
+      if (cancelled) return;
+      const idx = getCachedReportIndex();
+      setAiIndexEntry(idx[sym] || null);
+      setAiReport(getCachedReportLocal(sym));
+      setAiJob(getActiveAnalysisJob(sym));
+    };
+
+    syncLocalState();
+    setAiError(null);
+    setReportModalOpen(false);
+
+    const unsubscribe = subscribeAiReportState(syncLocalState);
+    fetchReportIndex().then(({ reports }) => {
+      if (cancelled) return;
+      setAiIndexEntry(reports[sym] || null);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [symbol]);
+
+  const buildStockContext = useCallback((): StockContextPayload | undefined => {
+    if (!effectiveData) return undefined;
+    const sum = effectiveData.summary;
+    const stage2 = Boolean(
+      sum.dma_200_rising &&
+        sum.dist_dma_200_pct !== null &&
+        sum.dist_dma_200_pct > 0 &&
+        sum.close !== null &&
+        sum.dma_50 !== null &&
+        sum.close > sum.dma_50 &&
+        sum.dma_150 !== null &&
+        sum.dma_50 > sum.dma_150
+    );
+    return {
+      companyName: effectiveData.company_name,
+      industry: effectiveData.industry,
+      close: sum.close,
+      pctChange1d: sum.pct_change_1d,
+      marketCapCr: sum.market_cap_cr,
+      peRatio: sum.pe_ratio,
+      rsRating: sum.rs_rating,
+      rs3mRating: sum.rs_3m_rating ?? null,
+      mansfieldRs: sum.mansfield_rs,
+      stage2,
+      pctFrom200Dma: sum.dist_dma_200_pct,
+      pctFrom52wHigh: sum.pct_from_52w_high,
+      latestQuarter: sum.latest_quarter ?? null,
+      revYoyQ1: sum.rev_yoy_q1 ?? null,
+      patYoyQ1: sum.pat_yoy_q1 ?? null,
+      patQoqQ1: sum.pat_qoq_q1 ?? null,
+    };
+  }, [effectiveData]);
+
+  const handleRunAnalysis = useCallback(
+    async (force: boolean) => {
+      const sym = symbol.trim().toUpperCase();
+      setAiError(null);
+      setReportModalOpen(true);
+      try {
+        const result = await runCompanyAnalysis({
+          symbol: sym,
+          force,
+          stockContext: buildStockContext(),
+          onProgress: (job) => {
+            setAiJob({ ...job });
+          },
+        });
+        setAiReport(result);
+        setAiJob(null);
+      } catch (err) {
+        setAiJob(null);
+        setAiError(err instanceof Error ? err.message : "Failed to analyze company.");
+      }
+    },
+    [symbol, buildStockContext]
+  );
+
+  const handleSmartAnalyzeClick = useCallback(async () => {
+    const sym = symbol.trim().toUpperCase();
+    // 1. If already running in background, reopen live progress modal
+    if (getActiveAnalysisJob(sym)) {
+      setReportModalOpen(true);
+      return;
+    }
+
+    // 2. If report is already loaded in memory, open instantly
+    if (aiReport && aiReport.symbol === sym) {
+      setAiError(null);
+      setReportModalOpen(true);
+      return;
+    }
+
+    // 3. If index indicates a cached report exists in Redis/local store, load it instantly (₹0)
+    if (aiIndexEntry) {
+      setAiError(null);
+      setReportModalOpen(true);
+      try {
+        const { report } = await fetchCompanyReport(sym);
+        if (report) {
+          setAiReport(report);
+          return;
+        }
+      } catch {
+        // Fall through to generate fresh report if cache read failed
+      }
+    }
+
+    // 4. Otherwise start a new institutional analysis
+    await handleRunAnalysis(false);
+  }, [symbol, aiReport, aiIndexEntry, handleRunAnalysis]);
 
   const toggleWatchlist = async () => {
     try {
@@ -897,48 +1042,92 @@ export function StockDetailDrawer({
                 {currentData?.industry ? ` · ${currentData.industry}` : ""}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <a
-                href={api.getGrowwChartUrl(symbol)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
-                title={`Open ${symbol} live chart on Groww`}
-              >
-                Groww
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-              <a
-                href={api.getScreenerInUrl(symbol)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/50"
-                title={`Open ${symbol} fundamentals on Screener.in`}
-              >
-                Screener.in
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-              <button
-                onClick={toggleWatchlist}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                  isWatching
-                    ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
-                    : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                }`}
-              >
-                <Star
-                  className={`h-3.5 w-3.5 ${isWatching ? "fill-amber-400 text-amber-500" : ""}`}
-                />
-                {isWatching ? "Saved" : "Watchlist"}
-              </button>
-              <button
-                onClick={onClose}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                aria-label="Close drawer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+            <button
+              onClick={onClose}
+              className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              aria-label="Close drawer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 px-6 pb-3.5">
+            {/* Single Smart AI Button: Analyze Company -> Analyzing X/5 -> View Report */}
+            <button
+              type="button"
+              onClick={handleSmartAnalyzeClick}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-sm transition ${
+                aiJob
+                  ? "border border-blue-200 bg-blue-50 text-[#1e3a8a] hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+                  : aiReport || aiIndexEntry
+                    ? "border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                    : "bg-[#1e3a8a] text-white hover:bg-[#172e6e] dark:bg-blue-600 dark:hover:bg-blue-500"
+              }`}
+              title={
+                aiJob
+                  ? `Analyzing ${symbol}: ${aiJob.label}`
+                  : aiReport || aiIndexEntry
+                    ? `Open cached institutional AI report for ${symbol} (instant, ₹0)`
+                    : `Fetch concalls, investor PPT & annual report to build an institutional AI report for ${symbol}`
+              }
+            >
+              {aiJob ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>
+                    Analyzing {aiJob.step}/{aiJob.total}...
+                  </span>
+                </>
+              ) : aiReport || aiIndexEntry ? (
+                <>
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>
+                    View Report
+                    {(aiReport?.latestQuarter || aiIndexEntry?.latestQuarter)
+                      ? ` · ${aiReport?.latestQuarter || aiIndexEntry?.latestQuarter}`
+                      : ""}
+                  </span>
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Analyze Company</span>
+                </>
+              )}
+            </button>
+            <a
+              href={api.getGrowwChartUrl(symbol)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+              title={`Open ${symbol} live chart on Groww`}
+            >
+              Groww
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <a
+              href={api.getScreenerInUrl(symbol)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/50"
+              title={`Open ${symbol} fundamentals on Screener.in`}
+            >
+              Screener.in
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <button
+              onClick={toggleWatchlist}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                isWatching
+                  ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+                  : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+            >
+              <Star
+                className={`h-3.5 w-3.5 ${isWatching ? "fill-amber-400 text-amber-500" : ""}`}
+              />
+              {isWatching ? "Saved" : "Watchlist"}
+            </button>
           </div>
         </div>
 
@@ -1738,6 +1927,19 @@ export function StockDetailDrawer({
           )}
         </div>
       </div>
+
+      {reportModalOpen && (
+        <AiReportModal
+          symbol={symbol.trim().toUpperCase()}
+          companyName={currentData?.company_name}
+          industry={currentData?.industry}
+          report={aiReport}
+          job={aiJob}
+          error={aiError}
+          onReanalyze={() => handleRunAnalysis(true)}
+          onClose={() => setReportModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

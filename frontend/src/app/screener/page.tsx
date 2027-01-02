@@ -14,6 +14,7 @@ import {
   CloudOff,
   Download,
   ExternalLink,
+  FileText,
   History,
   Layers,
   RotateCcw,
@@ -24,6 +25,12 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import type { ReportIndexMap } from "@/lib/aiReport";
+import {
+  fetchReportIndex,
+  getCachedReportIndex,
+  subscribeAiReportState,
+} from "@/lib/aiReportClient";
 import {
   formatCrores,
   formatFullDate,
@@ -232,6 +239,22 @@ function ScreenerContent() {
   const [savingScreen, setSavingScreen] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [aiReportIndex, setAiReportIndex] = useState<ReportIndexMap>(() => getCachedReportIndex());
+
+  useEffect(() => {
+    let active = true;
+    const sync = () => {
+      if (active) setAiReportIndex({ ...getCachedReportIndex() });
+    };
+    const unsubscribe = subscribeAiReportState(sync);
+    fetchReportIndex().then(({ reports }) => {
+      if (active) setAiReportIndex(reports);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const writeLocalBackup = (next: SavedScreen[], pendingSync?: boolean) => {
     try {
@@ -1724,6 +1747,15 @@ function ScreenerContent() {
                                   Screener
                                   <ExternalLink className="h-2.5 w-2.5" />
                                 </a>
+                                {aiReportIndex[st.symbol.toUpperCase()] && (
+                                  <span
+                                    title={`AI Institutional Report cached (${aiReportIndex[st.symbol.toUpperCase()].latestQuarter || "Latest"}) — click stock to view`}
+                                    className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800"
+                                  >
+                                    <FileText className="h-2.5 w-2.5" />
+                                    AI Report
+                                  </span>
+                                )}
                                 {st.is_new_high_1y && (
                                   <span className="rounded bg-emerald-50 px-1 py-0.5 text-[9px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
                                     52W HI
@@ -1930,6 +1962,15 @@ function ScreenerContent() {
                           Screener
                           <ExternalLink className="h-2.5 w-2.5" />
                         </a>
+                        {aiReportIndex[st.symbol.toUpperCase()] && (
+                          <span
+                            title={`AI Institutional Report cached (${aiReportIndex[st.symbol.toUpperCase()].latestQuarter || "Latest"}) — click stock to view`}
+                            className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800"
+                          >
+                            <FileText className="h-2.5 w-2.5" />
+                            AI Report
+                          </span>
+                        )}
                         {st.is_new_high_1y && (
                           <span className="rounded bg-emerald-50 px-1 py-0.5 text-[9px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
                             52W HI
