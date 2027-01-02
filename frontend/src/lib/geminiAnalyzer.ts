@@ -39,10 +39,14 @@ const EXTRACT_FALLBACK_MODELS = [
 
 const SYNTHESIS_FALLBACK_MODELS = [
   "gemini-helium",
+  "gemini-4-hydrogen",
   "gemini-3.6-flash",
   "gemini-3.8-flash",
   "gemini-3.5-flash-lite",
 ];
+
+// Remember within this serverless instance if Google Search Grounding is unavailable on the configured API key (e.g. Free Tier)
+let searchGroundingDisabledForInstance = false;
 
 export function isGeminiConfigured(): boolean {
   return Boolean((process.env.GEMINI_API_KEY || "").trim());
@@ -84,19 +88,26 @@ function extractRawErrorText(err: unknown): string {
   }
 }
 
-function isRetryableOrFallbackModelError(err: unknown): boolean {
+function isServerSpikeError(err: unknown): boolean {
   const msg = extractRawErrorText(err).toLowerCase();
   return (
     msg.includes("503") ||
     msg.includes("unavailable") ||
     msg.includes("high demand") ||
     msg.includes("overloaded") ||
+    msg.includes("500") ||
+    msg.includes("internal")
+  );
+}
+
+function isRetryableOrFallbackModelError(err: unknown): boolean {
+  const msg = extractRawErrorText(err).toLowerCase();
+  return (
+    isServerSpikeError(err) ||
     msg.includes("429") ||
     msg.includes("resource_exhausted") ||
     msg.includes("rate limit") ||
     msg.includes("quota") ||
-    msg.includes("500") ||
-    msg.includes("internal") ||
     msg.includes("404") ||
     msg.includes("not_found") ||
     msg.includes("not found")
@@ -310,9 +321,11 @@ Here are the primary filings:`,
         if (isAuthError(err) || !isRetryableOrFallbackModelError(err)) {
           throw err;
         }
-        if (attempt === 1) {
+        if (attempt === 1 && isServerSpikeError(err)) {
           await sleep(2000);
+          continue;
         }
+        break;
       }
     }
   }
@@ -634,7 +647,7 @@ ${
   let synthesisResponse: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
   let actualSynthesisModel = models.synthesis;
   let searchGrounded = false;
-  let useSearchThisRun = enableSearch;
+  let useSearchThisRun = enableSearch && !searchGroundingDisabledForInstance;
   let lastSynthesisErr: unknown = null;
 
   for (let mIdx = 0; mIdx < synthesisCandidates.length; mIdx++) {
@@ -644,7 +657,7 @@ ${
         4,
         5,
         "Synthesizing institutional report",
-        `Primary model busy — automatically switching to ${candidateModel}...`
+        `Switching to ${candidateModel} for synthesis...`
       );
     }
 
@@ -667,16 +680,18 @@ ${
             succeeded = true;
             break;
           } catch (searchErr) {
-            // If it's a 503/429 overload error, bubble up to retry / switch model
-            if (isAuthError(searchErr) || isRetryableOrFallbackModelError(searchErr)) {
+            // Only bubble up auth errors or pure 503/500 server spikes.
+            // On Free Tier API keys, Google Search Grounding returns 429 (quota limit: 0) or 400/403 —
+            // disable search for this instance and immediately fall through to non-grounded JSON synthesis!
+            if (isAuthError(searchErr) || isServerSpikeError(searchErr)) {
               throw searchErr;
             }
-            // Otherwise Google Search tool isn't enabled on this key (e.g. Free Tier) — disable search and retry cleanly
             console.warn(
-              "Google Search grounding unavailable on this API key; continuing without Search tool:",
+              "Google Search grounding unavailable on this API key (likely Free Tier); continuing without Search tool:",
               searchErr
             );
             useSearchThisRun = false;
+            searchGroundingDisabledForInstance = true;
           }
         }
 
@@ -701,7 +716,8 @@ ${
         if (!isRetryableOrFallbackModelError(err)) {
           throw new Error(formatFriendlyGeminiError(err));
         }
-        if (attempt === 1) {
+        // Only retry the same model on transient 503/500 spikes; on 429 quota/rate-limit, immediately switch to next model's separate quota bucket
+        if (attempt === 1 && isServerSpikeError(err)) {
           emit(
             4,
             5,
@@ -709,7 +725,9 @@ ${
             `${candidateModel} experiencing high demand — retrying shortly...`
           );
           await sleep(2500);
+          continue;
         }
+        break;
       }
     }
 
